@@ -22,8 +22,8 @@ import {
   type LineProfilePayload,
 } from '../lib/firestore-db';
 import {
-  LINE_CALLBACK_URLS,
   fetchLineLoginAuthUrl,
+  getDisplayCallbackUrls,
   isAllowedOAuthOrigin,
   openLineOAuthPopup,
 } from '../lib/line-oauth';
@@ -71,6 +71,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [showLinePassword, setShowLinePassword] = useState(false);
   const [lineError, setLineError] = useState<string | null>(null);
   const [lineConfigMissing, setLineConfigMissing] = useState(false);
+  const [serverRedirectUri, setServerRedirectUri] = useState<string | null>(null);
 
   useEffect(() => {
     const code = employeeCode.trim();
@@ -122,6 +123,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   useEffect(() => {
     fetchLineLoginAuthUrl()
       .then((res) => {
+        if (res.redirectUri) setServerRedirectUri(res.redirectUri);
         if (res.configured && res.url) {
           setPreloadedLineUrl(res.url);
         }
@@ -183,6 +185,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         ? preloadedLineUrl
         : await (async () => {
             const res = await fetchLineLoginAuthUrl();
+            if (res.redirectUri) setServerRedirectUri(res.redirectUri);
             if (!res.configured || !res.url) {
               setLineConfigMissing(true);
               throw new Error(
@@ -197,6 +200,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       if (!popup) {
         throw new Error('เบราว์เซอร์บล็อกป๊อปอัป กรุณาอนุญาตป๊อปอัปเพื่อเข้าสู่ระบบด้วย LINE');
       }
+      const closeWatcher = window.setInterval(() => {
+        if (popup.closed) {
+          window.clearInterval(closeWatcher);
+          setLineStepLoading(false);
+        }
+      }, 500);
       fetchLineLoginAuthUrl()
         .then((nextRes) => {
           if (nextRes.configured && nextRes.url) setPreloadedLineUrl(nextRes.url);
@@ -581,13 +590,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   )}
 
                   {lineConfigMissing && (
-                    <div className="border border-slate-200 bg-slate-50 rounded-lg p-3 text-[11px] text-slate-700 space-y-1">
+                    <div className="border border-slate-200 bg-slate-50 rounded-lg p-3 text-[11px] text-slate-700 space-y-1.5">
                       <div className="font-bold text-slate-900">
+                        กรุณาตั้งค่าตัวแปรสภาพแวดล้อมบนโฮสต์นี้ (Netlify Site configuration → Environment variables → Trigger deploy):
+                      </div>
+                      <div className="font-mono text-slate-800">
+                        LINE_LOGIN_CHANNEL_ID, LINE_LOGIN_CHANNEL_SECRET
+                      </div>
+                      <div className="font-bold text-slate-900 pt-1">
                         Callback URLs สำหรับตั้งค่าใน LINE Developers Console:
                       </div>
-                      <div className="font-mono break-all">• {LINE_CALLBACK_URLS.netlify}</div>
-                      <div className="font-mono break-all">• {LINE_CALLBACK_URLS.dev}</div>
-                      <div className="font-mono break-all">• {LINE_CALLBACK_URLS.shared}</div>
+                      {getDisplayCallbackUrls(serverRedirectUri).map((cbUrl) => (
+                        <div key={cbUrl} className="font-mono break-all">
+                          • {cbUrl}
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>

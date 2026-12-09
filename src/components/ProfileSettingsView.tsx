@@ -16,8 +16,8 @@ import {
   updateUserProfile,
 } from '../lib/firestore-db';
 import {
-  LINE_CALLBACK_URLS,
   fetchLineLoginAuthUrl,
+  getDisplayCallbackUrls,
   isAllowedOAuthOrigin,
   openLineOAuthPopup,
 } from '../lib/line-oauth';
@@ -53,6 +53,7 @@ export const ProfileSettingsView: React.FC = () => {
   const [lineConnecting, setLineConnecting] = useState(false);
   const [lineNotice, setLineNotice] = useState<string | null>(null);
   const [lineConfigMissing, setLineConfigMissing] = useState(false);
+  const [serverRedirectUri, setServerRedirectUri] = useState<string | null>(null);
   const [preloadedLineUrl, setPreloadedLineUrl] = useState<string | null>(null);
 
   const [allUsers, setAllUsers] = useState<AppUser[]>([]);
@@ -85,6 +86,7 @@ export const ProfileSettingsView: React.FC = () => {
       .catch(() => {});
     fetchLineLoginAuthUrl()
       .then((res) => {
+        if (res.redirectUri) setServerRedirectUri(res.redirectUri);
         if (res.configured && res.url) {
           setPreloadedLineUrl(res.url);
         }
@@ -129,6 +131,7 @@ export const ProfileSettingsView: React.FC = () => {
         ? preloadedLineUrl
         : await (async () => {
             const res = await fetchLineLoginAuthUrl();
+            if (res.redirectUri) setServerRedirectUri(res.redirectUri);
             if (!res.configured || !res.url) {
               setLineConfigMissing(true);
               throw new Error(
@@ -143,6 +146,12 @@ export const ProfileSettingsView: React.FC = () => {
       if (!popup) {
         throw new Error('เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป กรุณาอนุญาตป๊อปอัปสำหรับเว็บนี้');
       }
+      const closeWatcher = window.setInterval(() => {
+        if (popup.closed) {
+          window.clearInterval(closeWatcher);
+          setLineConnecting(false);
+        }
+      }, 500);
       // Refresh single-use state URL for next click
       fetchLineLoginAuthUrl()
         .then((nextRes) => {
@@ -505,10 +514,20 @@ export const ProfileSettingsView: React.FC = () => {
 
         {lineConfigMissing && (
           <div className="border border-amber-200 bg-amber-50 rounded-lg p-3.5 text-xs text-amber-900 space-y-1.5">
-            <div className="font-bold">ต้องตั้งค่า LINE Login Callback URLs ใน LINE Developers Console:</div>
-            <div className="font-mono text-[11px] break-all">• {LINE_CALLBACK_URLS.netlify}</div>
-            <div className="font-mono text-[11px] break-all">• {LINE_CALLBACK_URLS.dev}</div>
-            <div className="font-mono text-[11px] break-all">• {LINE_CALLBACK_URLS.shared}</div>
+            <div className="font-bold">
+              ต้องตั้งค่า Environment Variables บนโฮสต์ที่ใช้งานอยู่ (เช่น Netlify → Environment variables แล้ว Deploy ใหม่):
+            </div>
+            <div className="font-mono text-[11px]">
+              LINE_LOGIN_CHANNEL_ID, LINE_LOGIN_CHANNEL_SECRET
+            </div>
+            <div className="font-bold pt-1">
+              Callback URLs สำหรับตั้งค่าใน LINE Developers Console:
+            </div>
+            {getDisplayCallbackUrls(serverRedirectUri).map((cbUrl) => (
+              <div key={cbUrl} className="font-mono text-[11px] break-all">
+                • {cbUrl}
+              </div>
+            ))}
           </div>
         )}
       </div>

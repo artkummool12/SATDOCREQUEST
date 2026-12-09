@@ -250,6 +250,8 @@ export const RequestDetailModal: React.FC<RequestDetailModalProps> = ({
           ? 'approved_hr'
           : request.status === 'rejected'
           ? 'rejected'
+          : request.status === 'completed'
+          ? 'completed'
           : 'approved';
       const targetUserIds =
         resolved.stepUserIds.length > 0

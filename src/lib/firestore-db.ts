@@ -1576,37 +1576,39 @@ export async function processApprovalAction(
     }
   }
 
-  if (payload.action !== 'receive') {
-    const nextStatus = String(patch.status || current.status);
-    const lineEventType: LineFlexEventType =
-      payload.action === 'reject'
-        ? 'rejected'
-        : nextStatus === 'approved'
-        ? 'approved'
-        : logAction === 'approved_dept_head'
-        ? 'approved_dept_head'
-        : logAction === 'approved_hr'
-        ? 'approved_hr'
-        : 'approved_manager';
+  const nextStatus = String(patch.status || current.status);
+  const lineEventType: LineFlexEventType =
+    payload.action === 'receive'
+      ? 'completed'
+      : payload.action === 'reject'
+      ? 'rejected'
+      : nextStatus === 'approved'
+      ? 'approved'
+      : logAction === 'approved_dept_head'
+      ? 'approved_dept_head'
+      : logAction === 'approved_hr'
+      ? 'approved_hr'
+      : 'approved_manager';
 
-    const statusLabel =
-      isFingerScanRequest && nextStatus === 'approved'
-        ? 'อนุมัติเรียบร้อยแล้ว (ครบ 2 ขั้นตอน)'
-        : isItRequest && nextStatus === 'pending_hr'
-        ? 'รอฝ่ายบุคคล / เจ้าหน้าที่ IT (SAT0417) อนุมัติ'
-        : STATUS_TH_SHORT[nextStatus] || nextStatus;
+  const statusLabel =
+    nextStatus === 'completed'
+      ? 'พนักงานยืนยันรับเอกสารเรียบร้อยแล้ว'
+      : isFingerScanRequest && nextStatus === 'approved'
+      ? 'อนุมัติเรียบร้อยแล้ว (ครบ 2 ขั้นตอน)'
+      : isItRequest && nextStatus === 'pending_hr'
+      ? 'รอฝ่ายบุคคล / เจ้าหน้าที่ IT (SAT0417) อนุมัติ'
+      : STATUS_TH_SHORT[nextStatus] || nextStatus;
 
-    void dispatchTargetedWorkflowLine({
-      req: current,
-      eventType: lineEventType,
-      nextStatus,
-      statusLabel,
-      actorName: actor.name,
-      comment: payload.comment?.trim() || undefined,
-      timestampIso: nowIso,
-      excludeUid: actor.uid,
-    });
-  }
+  void dispatchTargetedWorkflowLine({
+    req: current,
+    eventType: lineEventType,
+    nextStatus,
+    statusLabel,
+    actorName: actor.name,
+    comment: payload.comment?.trim() || undefined,
+    timestampIso: nowIso,
+    excludeUid: actor.uid,
+  });
 }
 
 export async function updateItRequestComment(
@@ -1843,6 +1845,23 @@ export async function resolveLineRecipientsForStage(params: {
     if (stepMatches.length === 0) {
       for (const c of candidates) {
         if (c.role === 'manager') stepMatches.push(c);
+      }
+    }
+  } else if (nextStatus === 'completed') {
+    for (const c of candidates) {
+      const hrMatch = isHrApproverUser(c);
+      const itMatch =
+        params.req.formType === 'F-GA-007' &&
+        isItOfficerUser({
+          uid: c.uid,
+          employeeCode: c.empNo,
+          position: c.position,
+        });
+      const deptHeadMatch =
+        c.role === 'dept_head' &&
+        samePrimaryDepartment(c.department, params.req.requesterDepartment);
+      if (hrMatch || itMatch || deptHeadMatch) {
+        stepMatches.push(c);
       }
     }
   } else if (nextStatus === 'approved' || nextStatus === 'rejected') {

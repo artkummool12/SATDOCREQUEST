@@ -2,9 +2,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const APP_PUBLIC_URL = (
-  process.env.APP_PUBLIC_URL || 'https://satdocrequest.netlify.app/'
+const rawPublicUrl = (
+  process.env.APP_PUBLIC_URL ||
+  process.env.URL ||
+  'https://sat-docummentrequest.netlify.app/'
 ).trim();
+export const APP_PUBLIC_URL = rawPublicUrl.endsWith('/')
+  ? rawPublicUrl
+  : `${rawPublicUrl}/`;
 
 const FALLBACK_FIREBASE = {
   projectId: 'yielding-toolbox-tn50x',
@@ -214,7 +219,8 @@ export function resolveLineCallbackRedirectUri(originParam?: string | null): str
       const parsed = new URL(originParam);
       if (
         parsed.protocol === 'https:' &&
-        (parsed.hostname === 'satdocrequest.netlify.app' ||
+        (parsed.hostname === 'sat-docummentrequest.netlify.app' ||
+          parsed.hostname === 'satdocrequest.netlify.app' ||
           parsed.hostname.endsWith('.netlify.app') ||
           parsed.hostname.endsWith('.run.app'))
       ) {
@@ -230,7 +236,7 @@ export function resolveLineCallbackRedirectUri(originParam?: string | null): str
   const fallbackBase = (
     process.env.URL ||
     process.env.APP_PUBLIC_URL ||
-    'https://satdocrequest.netlify.app'
+    'https://sat-docummentrequest.netlify.app'
   ).replace(/\/+$/, '');
   return `${fallbackBase}/api/line/callback`;
 }
@@ -629,16 +635,47 @@ function isItUserServer(user: Record<string, any>): boolean {
   return empCode === 'SAT0417' || uid === 'EMP:SAT0417' || /\bIT\s*Officer\b/i.test(pos);
 }
 
+const DOC_THEME_SERVER: Record<
+  string,
+  { headerBg: string; accent: string; softBg: string; subtextColor: string; tagLabel: string }
+> = {
+  'F-HR-011': { headerBg: '#3730A3', accent: '#4F46E5', softBg: '#EEF2FF', subtextColor: '#C7D2FE', tagLabel: 'HR · บันทึกเวลา' },
+  'F-HR-012': { headerBg: '#B45309', accent: '#D97706', softBg: '#FEF3C7', subtextColor: '#FDE68A', tagLabel: 'HR · ออกนอกบริษัท' },
+  'F-HR-029': { headerBg: '#0369A1', accent: '#0284C7', softBg: '#E0F2FE', subtextColor: '#BAE6FD', tagLabel: 'HR · หนังสือรับรอง' },
+  'F-HR-032': { headerBg: '#BE123C', accent: '#E11D48', softBg: '#FFE4E6', subtextColor: '#FECDD3', tagLabel: 'HR/GA · ค่าพาหนะ' },
+  'F-HR-036': { headerBg: '#0F766E', accent: '#0D9488', softBg: '#CCFBF1', subtextColor: '#99F6E4', tagLabel: 'GA · ขอใช้รถบริษัท' },
+  'F-HR-051': { headerBg: '#A21CAF', accent: '#C026D3', softBg: '#FAE8FF', subtextColor: '#F5D0FE', tagLabel: 'HR · สวัสดิการสมรส' },
+  'F-GA-007': { headerBg: '#6D28D9', accent: '#7C3AED', softBg: '#EDE9FE', subtextColor: '#DDD6FE', tagLabel: 'IT/GA · สารสนเทศ' },
+  'ADV-PCV': { headerBg: '#047857', accent: '#059669', softBg: '#D1FAE5', subtextColor: '#A7F3D0', tagLabel: 'ACC · การเงิน/บัญชี' },
+};
+
 function buildQuickFlexBubble(params: {
-  headerBg: string;
+  formType?: string;
+  headerBg?: string;
+  statusColor?: string;
+  statusBg?: string;
+  statusTextColor?: string;
   badgeText: string;
   headerTitle: string;
   subtitle: string;
+  statusSummary?: string;
   rows: Array<[string, string]>;
   buttonLabel: string;
   buttonUri: string;
   extraPostback?: { label: string; data: string; displayText: string };
 }) {
+  const docTheme = (params.formType && DOC_THEME_SERVER[params.formType]) || {
+    headerBg: params.headerBg || '#1E3A8A',
+    accent: params.headerBg || '#1E3A8A',
+    softBg: '#EFF6FF',
+    subtextColor: '#DBEAFE',
+    tagLabel: 'DocFlow · เอกสาร',
+  };
+  const headerBg = docTheme.headerBg;
+  const statusColor = params.statusColor || '#047857';
+  const statusBg = params.statusBg || '#D1FAE5';
+  const statusTextColor = params.statusTextColor || '#065F46';
+
   const footerContents: Record<string, any>[] = [];
   if (params.extraPostback) {
     footerContents.push({
@@ -657,7 +694,7 @@ function buildQuickFlexBubble(params: {
   footerContents.push({
     type: 'button',
     style: 'primary',
-    color: '#1E3A8A',
+    color: headerBg,
     height: 'sm',
     action: {
       type: 'uri',
@@ -668,35 +705,62 @@ function buildQuickFlexBubble(params: {
 
   return {
     type: 'flex',
-    altText: `${params.headerTitle}: ${params.subtitle}`,
+    altText: `${params.formType ? `[${params.formType}] ` : ''}${params.headerTitle}: ${params.subtitle}`,
     contents: {
       type: 'bubble',
       size: 'mega',
       header: {
         type: 'box',
         layout: 'vertical',
-        backgroundColor: params.headerBg,
+        backgroundColor: headerBg,
         paddingAll: '16px',
         contents: [
           {
             type: 'box',
             layout: 'horizontal',
+            alignItems: 'center',
             justifyContent: 'space-between',
+            spacing: 'sm',
             contents: [
               {
-                type: 'text',
-                text: 'SUMINO AAPICO · DocFlow',
-                color: '#DBEAFE',
-                size: 'xxs',
-                weight: 'bold',
+                type: 'box',
+                layout: 'vertical',
+                backgroundColor: '#FFFFFF',
+                cornerRadius: '4px',
+                paddingStart: '7px',
+                paddingEnd: '7px',
+                paddingTop: '2px',
+                paddingBottom: '2px',
+                flex: 0,
+                contents: [
+                  {
+                    type: 'text',
+                    text: params.formType || 'DocFlow',
+                    color: headerBg,
+                    size: 'xxs',
+                    weight: 'bold',
+                  },
+                ],
               },
               {
-                type: 'text',
-                text: params.badgeText,
-                color: '#FDE68A',
-                size: 'xxs',
-                weight: 'bold',
-                align: 'end',
+                type: 'box',
+                layout: 'vertical',
+                backgroundColor: statusBg,
+                cornerRadius: '4px',
+                paddingStart: '8px',
+                paddingEnd: '8px',
+                paddingTop: '2px',
+                paddingBottom: '2px',
+                flex: 0,
+                contents: [
+                  {
+                    type: 'text',
+                    text: params.badgeText,
+                    color: statusTextColor,
+                    size: 'xxs',
+                    weight: 'bold',
+                  },
+                ],
               },
             ],
           },
@@ -706,7 +770,15 @@ function buildQuickFlexBubble(params: {
             color: '#FFFFFF',
             size: 'md',
             weight: 'bold',
-            margin: 'sm',
+            margin: 'md',
+            wrap: true,
+          },
+          {
+            type: 'text',
+            text: params.subtitle,
+            color: docTheme.subtextColor,
+            size: 'xs',
+            margin: 'xs',
             wrap: true,
           },
         ],
@@ -715,21 +787,49 @@ function buildQuickFlexBubble(params: {
         type: 'box',
         layout: 'vertical',
         paddingAll: '16px',
-        spacing: 'sm',
+        spacing: 'md',
         contents: [
-          {
-            type: 'text',
-            text: params.subtitle,
-            weight: 'bold',
-            size: 'sm',
-            color: '#0F172A',
-            wrap: true,
-          },
-          { type: 'separator', margin: 'md' },
+          ...(params.statusSummary
+            ? [
+                {
+                  type: 'box',
+                  layout: 'horizontal',
+                  backgroundColor: statusBg,
+                  cornerRadius: '8px',
+                  paddingAll: '10px',
+                  spacing: 'sm',
+                  contents: [
+                    {
+                      type: 'box',
+                      layout: 'vertical',
+                      width: '4px',
+                      backgroundColor: statusColor,
+                      cornerRadius: '2px',
+                      contents: [{ type: 'filler' }],
+                    },
+                    {
+                      type: 'box',
+                      layout: 'vertical',
+                      flex: 1,
+                      contents: [
+                        { type: 'text', text: 'สถานะล่าสุด', size: 'xxs', color: '#475569' },
+                        {
+                          type: 'text',
+                          text: params.statusSummary,
+                          size: 'xs',
+                          weight: 'bold',
+                          color: statusTextColor,
+                          wrap: true,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ]
+            : []),
           {
             type: 'box',
             layout: 'vertical',
-            margin: 'md',
             spacing: 'sm',
             contents: params.rows.map(([label, value]) => ({
               type: 'box',
@@ -757,7 +857,16 @@ function buildQuickFlexBubble(params: {
         spacing: 'sm',
         paddingAll: '14px',
         backgroundColor: '#F8FAFC',
-        contents: footerContents,
+        contents: [
+          ...footerContents,
+          {
+            type: 'text',
+            text: APP_PUBLIC_URL,
+            size: 'xxs',
+            color: '#64748B',
+            align: 'center',
+          },
+        ],
       },
     },
   };
@@ -1037,17 +1146,26 @@ export async function processLineWebhookEvent(params: {
       )}`;
       const approveUrl = `${detailUrl}&lineAction=approve`;
 
+      const replyStatusColors =
+        patch.status === 'approved'
+          ? { statusColor: '#047857', statusBg: '#D1FAE5', statusTextColor: '#065F46' }
+          : patch.status === 'pending_manager'
+          ? { statusColor: '#7C3AED', statusBg: '#EDE9FE', statusTextColor: '#5B21B6' }
+          : { statusColor: '#D97706', statusBg: '#FEF3C7', statusTextColor: '#92400E' };
+
       const replyFlex = buildQuickFlexBubble({
-        headerBg: '#047857',
+        formType: String(req.formType || ''),
+        ...replyStatusColors,
         badgeText: 'อนุมัติผ่าน LINE สำเร็จ',
         headerTitle: `อนุมัติ ${req.docNumber} เรียบร้อยแล้ว`,
         subtitle: `แบบฟอร์ม ${req.formType} · ${req.requesterName}`,
+        statusSummary: nextStatusLabel,
         rows: [
           ['ผู้อนุมัติ', String(actor.name || '')],
-          ['สถานะล่าสุด', nextStatusLabel],
+          ['ผู้ยื่นคำร้อง', String(req.requesterName || '')],
           ['ลายเซ็นที่แนบ', actorSig ? 'ใช้ลายเซ็นที่จำไว้ใน Firestore' : 'ไม่มีรูปลายเซ็นในโปรไฟล์'],
         ],
-        buttonLabel: 'ดูรายละเอียดเอกสารบนเว็บ',
+        buttonLabel: 'ดูรายละเอียดเอกสาร',
         buttonUri: detailUrl,
       });
       await replyLineMessage(replyToken, [replyFlex]);
@@ -1085,27 +1203,40 @@ export async function processLineWebhookEvent(params: {
       }
 
       if (nextTargets.length > 0) {
+        const nextStatusColors =
+          nextStatus === 'approved'
+            ? { statusColor: '#047857', statusBg: '#D1FAE5', statusTextColor: '#065F46' }
+            : nextStatus === 'pending_manager'
+            ? { statusColor: '#7C3AED', statusBg: '#EDE9FE', statusTextColor: '#5B21B6' }
+            : { statusColor: '#D97706', statusBg: '#FEF3C7', statusTextColor: '#92400E' };
+
         const nextFlex = buildQuickFlexBubble({
-          headerBg: nextStatus === 'approved' ? '#047857' : '#1E3A8A',
-          badgeText: nextStatus === 'approved' ? 'อนุมัติสมบูรณ์' : 'รอพิจารณาขั้นตอนถัดไป',
+          formType: String(req.formType || ''),
+          ...nextStatusColors,
+          badgeText:
+            nextStatus === 'approved'
+              ? 'อนุมัติสมบูรณ์'
+              : nextStatus === 'pending_manager'
+              ? 'รอผู้บริหารอนุมัติ'
+              : 'รอ HR / บัญชี',
           headerTitle:
             nextStatus === 'approved'
               ? 'เอกสารของคุณได้รับการอนุมัติแล้ว'
               : 'มีเอกสารรอคุณอนุมัติขั้นตอนถัดไป',
-          subtitle: `${req.docNumber} (${req.formType})`,
+          subtitle: `เลขที่ ${req.docNumber} · ${req.formType}`,
+          statusSummary: nextStatusLabel,
           rows: [
             ['ผู้ยื่นคำร้อง', String(req.requesterName || '')],
             ['แผนก', String(req.requesterDepartment || '')],
-            ['สถานะล่าสุด', nextStatusLabel],
             ['ผู้อนุมัติก่อนหน้า', String(actor.name || '')],
           ],
           buttonLabel:
-            nextStatus === 'approved' ? 'ดูรายละเอียดเอกสาร' : 'อนุมัติ / พิจารณาบนเว็บ',
+            nextStatus === 'approved' ? 'ดูรายละเอียดเอกสาร' : 'พิจารณาบนเว็บ',
           buttonUri: nextStatus === 'approved' ? detailUrl : approveUrl,
           extraPostback:
             nextStatus.startsWith('pending_')
               ? {
-                  label: 'อนุมัติทันทีผ่าน LINE',
+                  label: 'อนุมัติผ่าน LINE',
                   data: `action=approve&requestId=${encodeURIComponent(
                     requestId
                   )}&step=${encodeURIComponent(nextStatus)}`,

@@ -6,14 +6,23 @@ import {
 interface NetlifyEvent {
   httpMethod?: string;
   path?: string;
+  rawUrl?: string;
   queryStringParameters?: Record<string, string | undefined>;
 }
 
 export const handler = async (event: NetlifyEvent) => {
   const path = String(event.path || '');
+  const rawUrl = String(event.rawUrl || '');
   const query = event.queryStringParameters || {};
 
-  if (path.includes('/callback')) {
+  const isCallback =
+    path.includes('/callback') ||
+    rawUrl.includes('/callback') ||
+    Boolean(query.code) ||
+    Boolean(query.state) ||
+    Boolean(query.error);
+
+  if (isCallback) {
     const out = await processLineOAuthCallback({
       code: query.code,
       state: query.state,

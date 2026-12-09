@@ -7,12 +7,8 @@ import {
   CheckCircle2,
   XCircle,
   Eye,
-  Send,
-  ExternalLink,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { sendAndLogLineFlex } from '../lib/firestore-db';
-import { APP_PUBLIC_URL } from '../lib/line-flex';
 import { getUserAccessLevel, isItOfficerUser } from '../lib/roles';
 import {
   DELIVERY_LABELS,
@@ -43,45 +39,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [formFilter, setFormFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [sendingLineTest, setSendingLineTest] = useState(false);
-  const [lineTestNotice, setLineTestNotice] = useState<string | null>(null);
-
-  const handleTestSendLineFlex = async () => {
-    if (!dbUser) return;
-    setSendingLineTest(true);
-    setLineTestNotice(null);
-    try {
-      const targetUserIds = dbUser.lineUserId ? [dbUser.lineUserId] : [];
-      const recipientNames = dbUser.lineUserId
-        ? `${dbUser.name} (${dbUser.employeeCode || 'ส่วนตัว'})`
-        : undefined;
-      const now = new Date();
-      const log = await sendAndLogLineFlex({
-        eventType: 'test',
-        requestId: 'test-preview',
-        docNumber: `TEST-${now.getHours()}${String(now.getMinutes()).padStart(2, '0')}`,
-        formType: 'F-GA-007',
-        formTitle: 'ทดสอบส่ง LINE Flex จากหน้าจัดการคำร้อง',
-        requesterUid: dbUser.uid,
-        requesterName: dbUser.name,
-        requesterDepartment: dbUser.department || 'ทุกแผนก',
-        statusLabel: 'ทดสอบแจ้งเตือนพร้อมลิงก์เปิดเว็บแอป',
-        recipientLabel: recipientNames,
-        recipientNames,
-        toUserIds: targetUserIds,
-        sendToDefaultTargetAlso: targetUserIds.length === 0,
-        actorName: dbUser.name,
-        timestampIso: now.toISOString(),
-      });
-      setLineTestNotice(
-        log.statusMessage || `ทดสอบส่ง LINE Flex พร้อมลิงก์ ${APP_PUBLIC_URL} สำเร็จ`
-      );
-    } catch (err: any) {
-      setLineTestNotice(err?.message || 'ไม่สามารถทดสอบส่ง LINE Flex ได้');
-    } finally {
-      setSendingLineTest(false);
-    }
-  };
 
   const scopeNotice = useMemo(() => {
     if (!dbUser) return '';
@@ -275,35 +232,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="w-full sm:w-56 border border-slate-200 rounded-lg pl-9 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-800"
               />
             </div>
-
-            <button
-              type="button"
-              disabled={sendingLineTest}
-              onClick={handleTestSendLineFlex}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#06C755] hover:bg-[#05b34c] rounded-lg disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>
-                {sendingLineTest ? 'กำลังส่ง LINE...' : 'ทดสอบส่ง LINE Flex'}
-              </span>
-            </button>
           </div>
         </div>
-
-        {lineTestNotice && (
-          <div className="border border-emerald-200 bg-emerald-50 text-emerald-900 px-3.5 py-2.5 rounded-lg text-xs flex flex-wrap items-center justify-between gap-2">
-            <span>{lineTestNotice}</span>
-            <a
-              href={APP_PUBLIC_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-semibold text-blue-900 underline shrink-0"
-            >
-              <span>เปิดเว็บแอป</span>
-              <ExternalLink className="w-3 h-3" />
-            </a>
-          </div>
-        )}
 
         {/* Table Content */}
         {loading ? (

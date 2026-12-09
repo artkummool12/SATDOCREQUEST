@@ -5,7 +5,11 @@ import {
   type LineNotificationRecord,
 } from '../types/document';
 
-export const APP_PUBLIC_URL = 'https://satdocrequest.netlify.app/';
+export const APP_PUBLIC_URL =
+  typeof window !== 'undefined' &&
+  window.location?.hostname?.endsWith('.netlify.app')
+    ? `${window.location.origin}/`
+    : 'https://sat-docummentrequest.netlify.app/';
 
 export function buildRequestDeepLink(
   requestId?: string,
@@ -28,6 +32,7 @@ export type LineFlexEventType =
   | 'approved_hr'
   | 'approved_manager'
   | 'approved'
+  | 'completed'
   | 'rejected'
   | 'it_comment'
   | 'mentioned'
@@ -57,65 +62,171 @@ export interface LineFlexBubblePayload {
   contents: Record<string, any>;
 }
 
-const EVENT_META: Record<
-  LineFlexEventType,
-  { headerTitle: string; badgeText: string; headerBg: string; accent: string }
-> = {
+export interface DocColorTheme {
+  headerBg: string;
+  accent: string;
+  softBg: string;
+  subtextColor: string;
+  tagLabel: string;
+}
+
+export interface StatusColorTheme {
+  headerTitle: string;
+  badgeText: string;
+  statusColor: string;
+  statusBg: string;
+  statusTextColor: string;
+}
+
+export const DOC_THEME_MAP: Record<FormCode, DocColorTheme> = {
+  'F-HR-011': {
+    headerBg: '#3730A3',
+    accent: '#4F46E5',
+    softBg: '#EEF2FF',
+    subtextColor: '#C7D2FE',
+    tagLabel: 'HR · บันทึกเวลา',
+  },
+  'F-HR-012': {
+    headerBg: '#B45309',
+    accent: '#D97706',
+    softBg: '#FEF3C7',
+    subtextColor: '#FDE68A',
+    tagLabel: 'HR · ออกนอกบริษัท',
+  },
+  'F-HR-029': {
+    headerBg: '#0369A1',
+    accent: '#0284C7',
+    softBg: '#E0F2FE',
+    subtextColor: '#BAE6FD',
+    tagLabel: 'HR · หนังสือรับรอง',
+  },
+  'F-HR-032': {
+    headerBg: '#BE123C',
+    accent: '#E11D48',
+    softBg: '#FFE4E6',
+    subtextColor: '#FECDD3',
+    tagLabel: 'HR/GA · ค่าพาหนะ',
+  },
+  'F-HR-036': {
+    headerBg: '#0F766E',
+    accent: '#0D9488',
+    softBg: '#CCFBF1',
+    subtextColor: '#99F6E4',
+    tagLabel: 'GA · ขอใช้รถบริษัท',
+  },
+  'F-HR-051': {
+    headerBg: '#A21CAF',
+    accent: '#C026D3',
+    softBg: '#FAE8FF',
+    subtextColor: '#F5D0FE',
+    tagLabel: 'HR · สวัสดิการสมรส',
+  },
+  'F-GA-007': {
+    headerBg: '#6D28D9',
+    accent: '#7C3AED',
+    softBg: '#EDE9FE',
+    subtextColor: '#DDD6FE',
+    tagLabel: 'IT/GA · สารสนเทศ',
+  },
+  'ADV-PCV': {
+    headerBg: '#047857',
+    accent: '#059669',
+    softBg: '#D1FAE5',
+    subtextColor: '#A7F3D0',
+    tagLabel: 'ACC · การเงิน/บัญชี',
+  },
+};
+
+const DEFAULT_DOC_THEME: DocColorTheme = {
+  headerBg: '#1E3A8A',
+  accent: '#1E3A8A',
+  softBg: '#EFF6FF',
+  subtextColor: '#DBEAFE',
+  tagLabel: 'DocFlow · เอกสาร',
+};
+
+export const STATUS_THEME_MAP: Record<LineFlexEventType, StatusColorTheme> = {
   submitted: {
     headerTitle: 'มีการร้องขอเอกสารใหม่',
-    badgeText: 'รออนุมัติคำร้อง',
-    headerBg: '#1E3A8A',
-    accent: '#1E3A8A',
+    badgeText: 'คำร้องเข้าใหม่',
+    statusColor: '#1D4ED8',
+    statusBg: '#DBEAFE',
+    statusTextColor: '#1E3A8A',
   },
   approved_dept_head: {
-    headerTitle: 'หัวหน้าแผนกอนุมัติแล้ว',
-    badgeText: 'รอขั้นถัดไป',
-    headerBg: '#1E40AF',
-    accent: '#1E40AF',
+    headerTitle: 'หัวหน้าแผนกอนุมัติคำร้องแล้ว',
+    badgeText: 'รอ HR / บัญชี',
+    statusColor: '#D97706',
+    statusBg: '#FEF3C7',
+    statusTextColor: '#92400E',
   },
   approved_hr: {
-    headerTitle: 'ฝ่ายบุคคล / บัญชีตรวจสอบแล้ว',
+    headerTitle: 'ฝ่ายบุคคล / บัญชี ตรวจสอบแล้ว',
     badgeText: 'รอผู้บริหารอนุมัติ',
-    headerBg: '#1D4ED8',
-    accent: '#1D4ED8',
+    statusColor: '#7C3AED',
+    statusBg: '#EDE9FE',
+    statusTextColor: '#5B21B6',
   },
   approved_manager: {
     headerTitle: 'ผู้บริหารอนุมัติเรียบร้อย',
-    badgeText: 'อนุมัติครบขั้นตอน',
-    headerBg: '#047857',
-    accent: '#047857',
+    badgeText: 'อนุมัติสมบูรณ์',
+    statusColor: '#047857',
+    statusBg: '#D1FAE5',
+    statusTextColor: '#065F46',
   },
   approved: {
     headerTitle: 'เอกสารอนุมัติเรียบร้อยแล้ว',
     badgeText: 'อนุมัติสมบูรณ์',
-    headerBg: '#047857',
-    accent: '#047857',
+    statusColor: '#047857',
+    statusBg: '#D1FAE5',
+    statusTextColor: '#065F46',
+  },
+  completed: {
+    headerTitle: 'ยืนยันรับเอกสารเสร็จสมบูรณ์',
+    badgeText: 'เสร็จสิ้นกระบวนการ',
+    statusColor: '#0F766E',
+    statusBg: '#CCFBF1',
+    statusTextColor: '#115E59',
   },
   rejected: {
     headerTitle: 'เอกสารถูกไม่อนุมัติ / ส่งกลับ',
     badgeText: 'ไม่อนุมัติ',
-    headerBg: '#B91C1C',
-    accent: '#B91C1C',
+    statusColor: '#B91C1C',
+    statusBg: '#FEE2E2',
+    statusTextColor: '#991B1B',
   },
   it_comment: {
-    headerTitle: 'เจ้าหน้าที่ IT แสดงความคิดเห็น',
+    headerTitle: 'เจ้าหน้าที่ IT อัปเดตการดำเนินการ',
     badgeText: 'อัปเดตงาน IT',
-    headerBg: '#0F766E',
-    accent: '#0F766E',
+    statusColor: '#0284C7',
+    statusBg: '#E0F2FE',
+    statusTextColor: '#075985',
   },
   mentioned: {
     headerTitle: 'มีการกล่าวถึงคุณในเอกสาร',
-    badgeText: 'แจ้งเตือนส่วนตัว',
-    headerBg: '#1E3A8A',
-    accent: '#1E3A8A',
+    badgeText: 'แจ้งประสานงาน',
+    statusColor: '#BE185D',
+    statusBg: '#FCE7F3',
+    statusTextColor: '#9D174D',
   },
   test: {
-    headerTitle: 'ทดสอบแจ้งเตือน LINE Flex',
-    badgeText: 'ทดสอบระบบ',
-    headerBg: '#1E3A8A',
-    accent: '#1E3A8A',
+    headerTitle: 'แจ้งเตือนระบบคำร้องเอกสาร',
+    badgeText: 'อัปเดตระบบ',
+    statusColor: '#1E3A8A',
+    statusBg: '#DBEAFE',
+    statusTextColor: '#1E3A8A',
   },
 };
+
+export function getDocumentColorTheme(formType: string): DocColorTheme {
+  return DOC_THEME_MAP[formType as FormCode] || DEFAULT_DOC_THEME;
+}
+
+export function getStatusColorTheme(
+  eventType: LineFlexEventType
+): StatusColorTheme {
+  return STATUS_THEME_MAP[eventType] || STATUS_THEME_MAP.submitted;
+}
 
 export function formatThaiDateTimeShort(iso?: string): string {
   const date = iso ? new Date(iso) : new Date();
@@ -158,10 +269,48 @@ function makeDetailRow(label: string, value: string, valueColor = '#0F172A') {
   };
 }
 
+function buildWorkflowStepLine(
+  formType: string,
+  eventType: LineFlexEventType
+): string {
+  if (eventType === 'rejected') {
+    return 'สถานะ: เอกสารถูกส่งกลับ / ไม่อนุมัติ';
+  }
+  if (formType === 'F-HR-011') {
+    if (eventType === 'submitted') {
+      return '1.ยื่นคำร้อง ✓  →  2.หัวหน้าแผนก ●';
+    }
+    return '1.ยื่นคำร้อง ✓  →  2.หัวหน้าแผนก ✓ (ครบ 2 ขั้นตอน)';
+  }
+  if (formType === 'F-GA-007') {
+    if (eventType === 'submitted') {
+      return '1.ยื่น ✓  →  2.หัวหน้า ●  →  3.IT/HR ○';
+    }
+    if (eventType === 'approved_dept_head') {
+      return '1.ยื่น ✓  →  2.หัวหน้า ✓  →  3.IT/HR ●';
+    }
+    return '1.ยื่น ✓  →  2.หัวหน้า ✓  →  3.IT/HR ✓';
+  }
+  if (eventType === 'submitted') {
+    return '1.ยื่น ✓ → 2.หัวหน้า ● → 3.HR ○ → 4.ผู้บริหาร ○';
+  }
+  if (eventType === 'approved_dept_head') {
+    return '1.ยื่น ✓ → 2.หัวหน้า ✓ → 3.HR ● → 4.ผู้บริหาร ○';
+  }
+  if (eventType === 'approved_hr') {
+    return '1.ยื่น ✓ → 2.หัวหน้า ✓ → 3.HR ✓ → 4.ผู้บริหาร ●';
+  }
+  if (eventType === 'completed') {
+    return '1.ยื่น ✓ → 2.หัวหน้า ✓ → 3.HR ✓ → 4.ผู้บริหาร ✓ → รับเอกสาร ✓';
+  }
+  return '1.ยื่น ✓ → 2.หัวหน้า ✓ → 3.HR ✓ → 4.ผู้บริหาร ✓';
+}
+
 export function buildDocFlowLineFlexPayload(
   params: LineFlexBuildParams
 ): LineFlexBubblePayload {
-  const meta = EVENT_META[params.eventType] || EVENT_META.submitted;
+  const docTheme = getDocumentColorTheme(params.formType);
+  const statusTheme = getStatusColorTheme(params.eventType);
   const formTitle =
     params.formTitle ||
     FORM_MAP[params.formType as FormCode]?.titleTh ||
@@ -171,21 +320,21 @@ export function buildDocFlowLineFlexPayload(
   const approveUri = buildRequestDeepLink(params.requestId, 'approve');
 
   const detailRows: Record<string, any>[] = [
-    makeDetailRow('เลขที่เอกสาร', params.docNumber, '#1E3A8A'),
+    makeDetailRow('เลขที่เอกสาร', params.docNumber, docTheme.accent),
+    makeDetailRow('ประเภทเอกสาร', `${params.formType} (${docTheme.tagLabel})`, docTheme.accent),
     makeDetailRow('ผู้ยื่นคำร้อง', params.requesterName),
     makeDetailRow('แผนก / ฝ่าย', params.requesterDepartment),
-    makeDetailRow('สถานะล่าสุด', params.statusLabel, meta.accent),
-    makeDetailRow('วันที่ / เวลา', dateTimeText),
+    makeDetailRow('วันเวลาดำเนินการ', dateTimeText),
   ];
 
   if (params.recipientLabel) {
-    detailRows.push(makeDetailRow('แจ้งเตือนถึง', params.recipientLabel, '#1E3A8A'));
+    detailRows.push(makeDetailRow('แจ้งเตือนถึง', params.recipientLabel, docTheme.accent));
   }
   if (params.actorName && params.eventType !== 'submitted') {
-    detailRows.push(makeDetailRow('ผู้ดำเนินการ', params.actorName));
+    detailRows.push(makeDetailRow('ผู้ดำเนินการ', params.actorName, statusTheme.statusTextColor));
   }
   if (params.comment) {
-    detailRows.push(makeDetailRow('หมายเหตุ', params.comment.slice(0, 120)));
+    detailRows.push(makeDetailRow('หมายเหตุ', params.comment.slice(0, 140)));
   }
 
   const canDirectApprove =
@@ -203,7 +352,7 @@ export function buildDocFlowLineFlexPayload(
       height: 'sm',
       action: {
         type: 'postback',
-        label: 'อนุมัติทันทีผ่าน LINE',
+        label: 'อนุมัติผ่าน LINE',
         data: `action=approve&requestId=${encodeURIComponent(
           params.requestId
         )}&step=${encodeURIComponent(params.expectedStep || '')}`,
@@ -213,11 +362,11 @@ export function buildDocFlowLineFlexPayload(
     footerButtons.push({
       type: 'button',
       style: 'primary',
-      color: '#1E3A8A',
+      color: docTheme.headerBg,
       height: 'sm',
       action: {
         type: 'uri',
-        label: 'อนุมัติ / พิจารณาบนเว็บ',
+        label: 'พิจารณาบนเว็บ',
         uri: approveUri,
       },
     });
@@ -235,29 +384,34 @@ export function buildDocFlowLineFlexPayload(
     footerButtons.push({
       type: 'button',
       style: 'primary',
-      color: '#1E3A8A',
+      color:
+        params.eventType === 'rejected'
+          ? statusTheme.statusColor
+          : docTheme.headerBg,
       height: 'sm',
       action: {
         type: 'uri',
-        label:
-          params.eventType === 'test'
-            ? 'เปิดระบบจัดการคำร้องเอกสาร'
-            : 'ดูรายละเอียดเอกสาร',
+        label: 'ดูรายละเอียดเอกสาร',
         uri: detailUri,
       },
     });
   }
 
+  const stepProgressText = buildWorkflowStepLine(
+    params.formType,
+    params.eventType
+  );
+
   return {
     type: 'flex',
-    altText: `${meta.headerTitle}: ${params.docNumber} (${formTitle}) โดย ${params.requesterName}`,
+    altText: `[${params.formType}] ${statusTheme.headerTitle}: ${params.docNumber} โดย ${params.requesterName}`,
     contents: {
       type: 'bubble',
       size: 'mega',
       header: {
         type: 'box',
         layout: 'vertical',
-        backgroundColor: meta.headerBg,
+        backgroundColor: docTheme.headerBg,
         paddingAll: '16px',
         contents: [
           {
@@ -265,31 +419,65 @@ export function buildDocFlowLineFlexPayload(
             layout: 'horizontal',
             alignItems: 'center',
             justifyContent: 'space-between',
+            spacing: 'sm',
             contents: [
               {
-                type: 'text',
-                text: 'SUMINO AAPICO · DocFlow',
-                color: '#DBEAFE',
-                size: 'xxs',
-                weight: 'bold',
+                type: 'box',
+                layout: 'vertical',
+                backgroundColor: '#FFFFFF',
+                cornerRadius: '4px',
+                paddingStart: '7px',
+                paddingEnd: '7px',
+                paddingTop: '2px',
+                paddingBottom: '2px',
+                flex: 0,
+                contents: [
+                  {
+                    type: 'text',
+                    text: params.formType,
+                    color: docTheme.headerBg,
+                    size: 'xxs',
+                    weight: 'bold',
+                  },
+                ],
               },
               {
-                type: 'text',
-                text: meta.badgeText,
-                color: '#FDE68A',
-                size: 'xxs',
-                weight: 'bold',
-                align: 'end',
+                type: 'box',
+                layout: 'vertical',
+                backgroundColor: statusTheme.statusBg,
+                cornerRadius: '4px',
+                paddingStart: '8px',
+                paddingEnd: '8px',
+                paddingTop: '2px',
+                paddingBottom: '2px',
+                flex: 0,
+                contents: [
+                  {
+                    type: 'text',
+                    text: statusTheme.badgeText,
+                    color: statusTheme.statusTextColor,
+                    size: 'xxs',
+                    weight: 'bold',
+                  },
+                ],
               },
             ],
           },
           {
             type: 'text',
-            text: meta.headerTitle,
+            text: statusTheme.headerTitle,
             color: '#FFFFFF',
             size: 'md',
             weight: 'bold',
-            margin: 'sm',
+            margin: 'md',
+            wrap: true,
+          },
+          {
+            type: 'text',
+            text: formTitle,
+            color: docTheme.subtextColor,
+            size: 'xs',
+            margin: 'xs',
             wrap: true,
           },
         ],
@@ -298,32 +486,70 @@ export function buildDocFlowLineFlexPayload(
         type: 'box',
         layout: 'vertical',
         paddingAll: '16px',
-        spacing: 'sm',
+        spacing: 'md',
         contents: [
           {
-            type: 'text',
-            text: formTitle,
-            weight: 'bold',
-            size: 'sm',
-            color: '#0F172A',
-            wrap: true,
-          },
-          {
-            type: 'text',
-            text: `รหัสแบบฟอร์ม ${params.formType}`,
-            size: 'xs',
-            color: '#64748B',
-          },
-          {
-            type: 'separator',
-            margin: 'md',
+            type: 'box',
+            layout: 'horizontal',
+            backgroundColor: statusTheme.statusBg,
+            cornerRadius: '8px',
+            paddingAll: '10px',
+            spacing: 'sm',
+            contents: [
+              {
+                type: 'box',
+                layout: 'vertical',
+                width: '4px',
+                backgroundColor: statusTheme.statusColor,
+                cornerRadius: '2px',
+                contents: [{ type: 'filler' }],
+              },
+              {
+                type: 'box',
+                layout: 'vertical',
+                flex: 1,
+                contents: [
+                  {
+                    type: 'text',
+                    text: 'สถานะล่าสุด',
+                    size: 'xxs',
+                    color: '#475569',
+                  },
+                  {
+                    type: 'text',
+                    text: params.statusLabel || statusTheme.badgeText,
+                    size: 'xs',
+                    weight: 'bold',
+                    color: statusTheme.statusTextColor,
+                    wrap: true,
+                  },
+                ],
+              },
+            ],
           },
           {
             type: 'box',
             layout: 'vertical',
-            margin: 'md',
             spacing: 'sm',
             contents: detailRows,
+          },
+          {
+            type: 'box',
+            layout: 'vertical',
+            backgroundColor: docTheme.softBg,
+            cornerRadius: '6px',
+            paddingAll: '8px',
+            contents: [
+              {
+                type: 'text',
+                text: stepProgressText,
+                size: 'xxs',
+                weight: 'bold',
+                color: docTheme.headerBg,
+                align: 'center',
+                wrap: true,
+              },
+            ],
           },
         ],
       },

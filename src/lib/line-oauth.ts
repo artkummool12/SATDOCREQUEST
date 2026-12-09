@@ -4,8 +4,26 @@ export const LINE_CALLBACK_URLS = {
   dev: 'https://ais-dev-bjxn3ytslakrb3iv6chgcg-272762608383.asia-southeast1.run.app/api/line/callback',
   shared:
     'https://ais-pre-bjxn3ytslakrb3iv6chgcg-272762608383.asia-southeast1.run.app/api/line/callback',
-  netlify: 'https://satdocrequest.netlify.app/api/line/callback',
+  netlify: 'https://sat-docummentrequest.netlify.app/api/line/callback',
 };
+
+export function getDisplayCallbackUrls(serverRedirectUri?: string | null): string[] {
+  const originUrl =
+    typeof window !== 'undefined' && window.location?.origin
+      ? `${window.location.origin}/api/line/callback`
+      : null;
+  return Array.from(
+    new Set(
+      [
+        serverRedirectUri || null,
+        originUrl,
+        LINE_CALLBACK_URLS.netlify,
+        LINE_CALLBACK_URLS.dev,
+        LINE_CALLBACK_URLS.shared,
+      ].filter((v): v is string => Boolean(v))
+    )
+  );
+}
 
 export interface LineAuthUrlResponse {
   ok: boolean;
@@ -21,7 +39,9 @@ export async function fetchLineLoginAuthUrl(): Promise<LineAuthUrlResponse> {
       typeof window !== 'undefined'
         ? `?origin=${encodeURIComponent(window.location.origin)}`
         : '';
-    const res = await fetch(`/api/line/auth-url${originParam}`);
+    const res = await fetch(`/api/line/auth-url${originParam}`, {
+      cache: 'no-store',
+    });
     const json = await res.json().catch(() => ({}));
     return {
       ok: Boolean(res.ok && json?.ok),
