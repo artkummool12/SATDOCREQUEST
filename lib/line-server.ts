@@ -254,13 +254,16 @@ export async function resolveDefaultLineTargets(): Promise<{
     // ignore settings read errors and fall back to default group ID
   }
 
-  const configuredTargets = Array.from(
+  const allTargets = Array.from(
     new Set([...envTargets, ...firestoreTargets])
   ).filter(Boolean);
 
+  const validGroupTargets = allTargets.filter((t) => /^C[0-9a-f]{32}$/i.test(t));
   const targets =
-    configuredTargets.length > 0
-      ? configuredTargets
+    validGroupTargets.length > 0
+      ? validGroupTargets
+      : allTargets.length > 0
+      ? allTargets
       : [DEFAULT_LINE_GROUP_ID];
 
   return { targets, notifyGroupOnEvents };
@@ -280,7 +283,15 @@ export async function getLineStatusSummary() {
     : 'broadcast';
 
   let botInfo: { userId?: string; basicId?: string; displayName?: string; error?: string } | null = null;
-  let groupChecks: Array<{ groupId: string; ok: boolean; status: number; groupName?: string; error?: string }> = [];
+  let groupChecks: Array<{
+    groupId: string;
+    length: number;
+    validFormat: boolean;
+    ok: boolean;
+    status: number;
+    groupName?: string;
+    error?: string;
+  }> = [];
   let quota: { type?: string; value?: number; totalUsage?: number; error?: string } | null = null;
 
   if (token) {
@@ -323,6 +334,7 @@ export async function getLineStatusSummary() {
 
     groupChecks = await Promise.all(
       targets.map(async (groupId) => {
+        const validFormat = /^C[0-9a-f]{32}$/i.test(groupId);
         try {
           const gRes = await fetch(
             `https://api.line.me/v2/bot/group/${encodeURIComponent(groupId)}/summary`,
@@ -332,6 +344,8 @@ export async function getLineStatusSummary() {
             const gJson = await gRes.json().catch(() => ({}));
             return {
               groupId,
+              length: groupId.length,
+              validFormat,
               ok: true,
               status: gRes.status,
               groupName: gJson?.groupName ? String(gJson.groupName) : undefined,
@@ -340,6 +354,8 @@ export async function getLineStatusSummary() {
           const gErr = await gRes.text().catch(() => '');
           return {
             groupId,
+            length: groupId.length,
+            validFormat,
             ok: false,
             status: gRes.status,
             error: gErr.slice(0, 200),
@@ -347,6 +363,8 @@ export async function getLineStatusSummary() {
         } catch (err: any) {
           return {
             groupId,
+            length: groupId.length,
+            validFormat,
             ok: false,
             status: 0,
             error: err?.message || 'fetch error',
