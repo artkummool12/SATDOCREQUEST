@@ -6,14 +6,24 @@ import {
 interface NetlifyEvent {
   httpMethod?: string;
   body?: string | null;
+  isBase64Encoded?: boolean;
 }
 
 const JSON_HEADERS = {
   'Content-Type': 'application/json; charset=utf-8',
+  'Cache-Control': 'no-store',
 };
 
 export const handler = async (event: NetlifyEvent) => {
   const method = (event.httpMethod || 'GET').toUpperCase();
+
+  if (method === 'OPTIONS') {
+    return {
+      statusCode: 204,
+      headers: JSON_HEADERS,
+      body: '',
+    };
+  }
 
   if (method === 'GET') {
     const summary = await getLineStatusSummary();
@@ -34,7 +44,11 @@ export const handler = async (event: NetlifyEvent) => {
 
   let parsedBody: Record<string, any> = {};
   try {
-    parsedBody = event.body ? JSON.parse(event.body) : {};
+    const rawBody =
+      event.body && event.isBase64Encoded
+        ? Buffer.from(event.body, 'base64').toString('utf8')
+        : event.body || '';
+    parsedBody = rawBody ? JSON.parse(rawBody) : {};
   } catch {
     return {
       statusCode: 400,

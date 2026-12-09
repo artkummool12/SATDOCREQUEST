@@ -78,7 +78,10 @@ export const RequestDetailModal: React.FC<RequestDetailModalProps> = ({
   const [itCommentNotice, setItCommentNotice] = useState<string | null>(null);
   const [itCommentError, setItCommentError] = useState<string | null>(null);
   const [sendingLineNotice, setSendingLineNotice] = useState(false);
-  const [lineDispatchBanner, setLineDispatchBanner] = useState<string | null>(null);
+  const [lineDispatchBanner, setLineDispatchBanner] = useState<{
+    text: string;
+    status: 'sent' | 'queued_no_token' | 'failed';
+  } | null>(null);
   const [processing, setProcessing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [copiedEmailKey, setCopiedEmailKey] = useState<string | null>(null);
@@ -336,13 +339,15 @@ export const RequestDetailModal: React.FC<RequestDetailModalProps> = ({
         sendToDefaultTargetAlso: true,
         actorName: dbUser.name,
       });
-      setLineDispatchBanner(
-        log.statusMessage || 'ส่งการ์ดแจ้งเตือน LINE Flex เรียบร้อยแล้ว'
-      );
+      setLineDispatchBanner({
+        text: log.statusMessage || 'ส่งการ์ดแจ้งเตือน LINE Flex เรียบร้อยแล้ว',
+        status: log.deliveryStatus,
+      });
     } catch (err: any) {
-      setLineDispatchBanner(
-        err?.message || 'ไม่สามารถส่งแจ้งเตือนเข้า LINE ได้'
-      );
+      setLineDispatchBanner({
+        text: err?.message || 'ไม่สามารถส่งแจ้งเตือนเข้า LINE ได้',
+        status: 'failed',
+      });
     } finally {
       setSendingLineNotice(false);
     }
@@ -501,8 +506,16 @@ export const RequestDetailModal: React.FC<RequestDetailModalProps> = ({
       </div>
 
       {lineDispatchBanner && (
-        <div className="border border-emerald-200 bg-emerald-50 text-emerald-900 px-4 py-2.5 rounded-lg text-xs no-print">
-          {lineDispatchBanner}
+        <div
+          className={`px-4 py-2.5 rounded-lg text-xs no-print border ${
+            lineDispatchBanner.status === 'sent'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : lineDispatchBanner.status === 'queued_no_token'
+              ? 'border-amber-200 bg-amber-50 text-amber-900'
+              : 'border-red-200 bg-red-50 text-red-900'
+          }`}
+        >
+          {lineDispatchBanner.text}
         </div>
       )}
 

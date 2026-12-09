@@ -254,13 +254,14 @@ export async function resolveDefaultLineTargets(): Promise<{
     // ignore settings read errors and fall back to default group ID
   }
 
-  const targets = Array.from(
-    new Set([
-      ...envTargets,
-      ...firestoreTargets,
-      DEFAULT_LINE_GROUP_ID,
-    ])
+  const configuredTargets = Array.from(
+    new Set([...envTargets, ...firestoreTargets])
   ).filter(Boolean);
+
+  const targets =
+    configuredTargets.length > 0
+      ? configuredTargets
+      : [DEFAULT_LINE_GROUP_ID];
 
   return { targets, notifyGroupOnEvents };
 }
@@ -278,6 +279,83 @@ export async function getLineStatusSummary() {
     ? 'push'
     : 'broadcast';
 
+  let botInfo: { userId?: string; basicId?: string; displayName?: string; error?: string } | null = null;
+  let groupChecks: Array<{ groupId: string; ok: boolean; status: number; groupName?: string; error?: string }> = [];
+  let quota: { type?: string; value?: number; totalUsage?: number; error?: string } | null = null;
+
+  if (token) {
+    try {
+      const [infoRes, quotaRes, usageRes] = await Promise.all([
+        fetch('https://api.line.me/v2/bot/info', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch('https://api.line.me/v2/bot/message/quota', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch('https://api.line.me/v2/bot/message/quota/consumption', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      ]);
+
+      if (infoRes.ok) {
+        const infoJson = await infoRes.json().catch(() => ({}));
+        botInfo = {
+          userId: infoJson?.userId,
+          basicId: infoJson?.basicId,
+          displayName: infoJson?.displayName,
+        };
+      } else {
+        botInfo = { error: `HTTP ${infoRes.status}: ${(await infoRes.text().catch(() => '')).slice(0, 160)}` };
+      }
+
+      const quotaJson = quotaRes.ok ? await quotaRes.json().catch(() => ({})) : {};
+      const usageJson = usageRes.ok ? await usageRes.json().catch(() => ({})) : {};
+      quota = quotaRes.ok
+        ? {
+            type: quotaJson?.type,
+            value: quotaJson?.value,
+            totalUsage: usageJson?.totalUsage,
+          }
+        : { error: `HTTP ${quotaRes.status}` };
+    } catch (err: any) {
+      botInfo = { error: err?.message || 'LINE bot/info fetch error' };
+    }
+
+    groupChecks = await Promise.all(
+      targets.map(async (groupId) => {
+        try {
+          const gRes = await fetch(
+            `https://api.line.me/v2/bot/group/${encodeURIComponent(groupId)}/summary`,
+            { headers: { Authorization: `Bearer ${token}` } }
+          );
+          if (gRes.ok) {
+            const gJson = await gRes.json().catch(() => ({}));
+            return {
+              groupId,
+              ok: true,
+              status: gRes.status,
+              groupName: gJson?.groupName ? String(gJson.groupName) : undefined,
+            };
+          }
+          const gErr = await gRes.text().catch(() => '');
+          return {
+            groupId,
+            ok: false,
+            status: gRes.status,
+            error: gErr.slice(0, 200),
+          };
+        } catch (err: any) {
+          return {
+            groupId,
+            ok: false,
+            status: 0,
+            error: err?.message || 'fetch error',
+          };
+        }
+      })
+    );
+  }
+
   return {
     ok: true,
     configured: Boolean(token),
@@ -285,6 +363,10 @@ export async function getLineStatusSummary() {
     mode,
     groupTargets: targets,
     defaultGroupId: DEFAULT_LINE_GROUP_ID,
+    notifyGroupOnEvents,
+    botInfo,
+    quota,
+    groupChecks,
   };
 }
 
@@ -574,6 +656,8 @@ export async function dispatchLineFlexMessages(params: {
     let groupSentCount = 0;
     let privateSentCount = 0;
     let lastError = '';
+    const groupErrors: string[] = [];
+    const privateErrors: string[] = [];
     const defaultSet = new Set(defaultTargets);
 
     for (const to of combinedTargets) {
@@ -593,9 +677,47 @@ export async function dispatchLineFlexMessages(params: {
           privateSentCount += 1;
         }
       } else {
-        lastError = await response.text().catch(() => '');
+        const errBody = await response.text().catch(() => '');
+        const entry = `[${to.slice(0, 10)}... HTTP ${response.status}] ${errBody}`;
+        lastError = entry;
+        if (defaultSet.has(to)) {
+          groupErrors.push(entry);
+        } else {
+          privateErrors.push(entry);
+        }
       }
     }
+
+    const fetchBotIdentityText = async (): Promise<string> => {
+      try {
+        const infoRes = await fetch('https://api.line.me/v2/bot/info', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!infoRes.ok) return '';
+        const info = await infoRes.json().catch(() => ({}));
+        if (info?.displayName || info?.basicId) {
+          return `บอท "${info.displayName || 'LINE OA'}" (${info.basicId || ''}) `;
+        }
+      } catch {
+        // ignore
+      }
+      return '';
+    };
+
+    const botIdentity =
+      sentCount === 0 || (includeGroupTargets && groupSentCount === 0 && groupErrors.length > 0)
+        ? await fetchBotIdentityText()
+        : '';
+
+    const explainPushFailure = (rawErr: string): string => {
+      if (rawErr.includes('Failed to send messages')) {
+        return `ไม่สามารถส่งเข้ากลุ่ม LINE ได้ (${rawErr.slice(0, 180)}) — ${botIdentity}ยังไม่ได้อยู่ในกลุ่มหรือ Group ID ไม่ตรงกับ LINE OA นี้ (กรุณาเชิญบอทเข้ากลุ่ม, เปิด Allow bot to join group chats, และตั้ง Webhook URL เพื่อรับ Group ID อัตโนมัติ)`;
+      }
+      if (rawErr.includes('monthly limit') || rawErr.includes('429')) {
+        return `เกินโควต้าส่งข้อความ LINE ประจำเดือนแล้ว (${rawErr.slice(0, 180)})`;
+      }
+      return `LINE Push API Error: ${rawErr.slice(0, 220)}`;
+    };
 
     if (sentCount === 0) {
       return {
@@ -605,7 +727,11 @@ export async function dispatchLineFlexMessages(params: {
           sent: false,
           configured: true,
           mode: privateIds.length > 0 ? 'private_push' : 'push',
-          message: `LINE Push API Error: ${lastError.slice(0, 200)}`,
+          groupSentCount: 0,
+          privateSentCount: 0,
+          groupErrors,
+          privateErrors,
+          message: explainPushFailure(lastError),
         },
       };
     }
@@ -616,6 +742,10 @@ export async function dispatchLineFlexMessages(params: {
         : privateSentCount > 0
         ? 'private_push'
         : 'push';
+    const groupWarning =
+      includeGroupTargets && groupSentCount === 0 && groupErrors.length > 0
+        ? ` (แต่ส่งเข้ากลุ่มไม่สำเร็จ: ${explainPushFailure(groupErrors[0])})`
+        : '';
     return {
       statusCode: 200,
       body: {
@@ -625,12 +755,15 @@ export async function dispatchLineFlexMessages(params: {
         mode,
         groupSentCount,
         privateSentCount,
+        groupErrors,
+        privateErrors,
         message:
-          groupSentCount > 0 && privateSentCount > 0
+          (groupSentCount > 0 && privateSentCount > 0
             ? `ส่งแจ้งเตือนเข้ากลุ่ม LINE (${groupSentCount}) และส่วนตัว (${privateSentCount}) สำเร็จแล้ว`
             : groupSentCount > 0
             ? `ส่ง LINE Flex เข้ากลุ่ม LINE สำเร็จแล้ว (${groupSentCount} กลุ่ม)`
-            : `ส่งแจ้งเตือนส่วนตัวเข้า LINE สำเร็จ ${privateSentCount} รายการ`,
+            : `ส่งแจ้งเตือนส่วนตัวเข้า LINE สำเร็จ ${privateSentCount} รายการ`) +
+          groupWarning,
       },
     };
   }
@@ -1001,19 +1134,50 @@ export async function processLineWebhookEvent(params: {
     const userId = String(event?.source?.userId || '').trim();
     const replyToken = String(event?.replyToken || '').trim();
 
-    if (event.type === 'join' && sourceType === 'group' && groupId) {
+    if (sourceType === 'group' && groupId) {
+      if (event.type === 'leave') {
+        const existing = await fsGetDoc('app_settings/line').catch(() => null);
+        const prevIds = Array.isArray(existing?.data?.groupIds)
+          ? existing.data.groupIds.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+          : [];
+        const remainingIds = prevIds.filter((id: string) => id !== groupId);
+        await fsPatchDoc('app_settings/line', {
+          defaultGroupId: remainingIds[0] || DEFAULT_LINE_GROUP_ID,
+          groupIds: remainingIds.length > 0 ? remainingIds : [DEFAULT_LINE_GROUP_ID],
+          notifyGroupOnEvents: existing?.data?.notifyGroupOnEvents ?? true,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
+        continue;
+      }
+
       const existing = await fsGetDoc('app_settings/line').catch(() => null);
       const prevIds = Array.isArray(existing?.data?.groupIds)
         ? existing.data.groupIds.map((x: unknown) => String(x || '').trim()).filter(Boolean)
         : [];
-      const nextIds = Array.from(new Set([DEFAULT_LINE_GROUP_ID, ...prevIds, groupId])).slice(0, 10);
-      await fsPatchDoc('app_settings/line', {
-        defaultGroupId: DEFAULT_LINE_GROUP_ID,
-        groupIds: nextIds,
-        notifyGroupOnEvents: true,
-        updatedAt: new Date().toISOString(),
-      }).catch(() => {});
-      continue;
+      const alreadyRegistered =
+        prevIds.includes(groupId) && existing?.data?.defaultGroupId === groupId;
+
+      if (!alreadyRegistered || event.type === 'join') {
+        const nextIds = Array.from(new Set([groupId, ...prevIds])).slice(0, 10);
+        await fsPatchDoc('app_settings/line', {
+          defaultGroupId: groupId,
+          groupIds: nextIds,
+          notifyGroupOnEvents: true,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
+      }
+
+      if (event.type === 'join') {
+        if (replyToken) {
+          await replyLineMessage(replyToken, [
+            {
+              type: 'text',
+              text: `เชื่อมต่อกลุ่ม LINE กับระบบ DocFlow สำเร็จแล้ว\nGroup ID: ${groupId}\nระบบจะแจ้งเตือนคำร้องและการอนุมัติเข้ากลุ่มนี้โดยอัตโนมัติ`,
+            },
+          ]);
+        }
+        continue;
+      }
     }
 
     if (!userId) continue;

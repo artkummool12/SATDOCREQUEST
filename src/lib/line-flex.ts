@@ -602,6 +602,38 @@ export function buildLineFlexFromRequest(
   });
 }
 
+async function postLineFlexEndpoint(
+  endpoint: string,
+  payload: Record<string, any>
+): Promise<{
+  isJson: boolean;
+  status: number;
+  ok: boolean;
+  json: Record<string, any> | null;
+}> {
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+  const rawText = await res.text().catch(() => '');
+  let parsed: Record<string, any> | null = null;
+  if (rawText.trim().startsWith('{') || contentType.includes('application/json')) {
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = null;
+    }
+  }
+  return {
+    isJson: parsed !== null && typeof parsed === 'object',
+    status: res.status,
+    ok: res.ok,
+    json: parsed,
+  };
+}
+
 export async function dispatchLineFlexToServer(
   flexPayload: LineFlexBubblePayload,
   options?: {
@@ -613,20 +645,37 @@ export async function dispatchLineFlexToServer(
   statusMessage: string;
   mode?: string;
 }> {
-  try {
-    const res = await fetch('/api/line/send-flex', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        altText: flexPayload.altText,
-        contents: flexPayload.contents,
-        toUserIds: options?.toUserIds || [],
-        sendToDefaultTargetAlso: options?.sendToDefaultTargetAlso ?? true,
-      }),
-    });
+  const requestBody = {
+    altText: flexPayload.altText,
+    contents: flexPayload.contents,
+    toUserIds: options?.toUserIds || [],
+    sendToDefaultTargetAlso: options?.sendToDefaultTargetAlso ?? true,
+  };
 
-    const json = await res.json().catch(() => ({}));
-    if (res.ok && json?.sent) {
+  try {
+    let result = await postLineFlexEndpoint('/api/line/send-flex', requestBody);
+
+    // If SPA fallback returned HTML (HTTP 200) or 404/405, retry direct Netlify Function endpoint
+    if (!result.isJson || result.status === 404 || result.status === 405) {
+      const directResult = await postLineFlexEndpoint(
+        '/.netlify/functions/line-send-flex',
+        requestBody
+      ).catch(() => null);
+      if (directResult && directResult.isJson) {
+        result = directResult;
+      }
+    }
+
+    if (!result.isJson) {
+      return {
+        deliveryStatus: 'failed',
+        statusMessage: `API /api/line/send-flex ตอบกลับเป็นหน้าเว็บ (HTML สถานะ ${result.status}) แทน JSON — กรุณา Redeploy เว็บไซต์บน Netlify เพื่อเปิดใช้ netlify/functions/line-send-flex`,
+        mode: 'spa_fallback',
+      };
+    }
+
+    const json = result.json || {};
+    if (result.ok && json?.sent) {
       return {
         deliveryStatus: 'sent',
         statusMessage: json?.message || 'ส่งเข้า LINE สำเร็จแล้ว',
@@ -646,7 +695,7 @@ export async function dispatchLineFlexToServer(
 
     return {
       deliveryStatus: 'failed',
-      statusMessage: json?.message || `LINE API ตอบกลับสถานะ ${res.status}`,
+      statusMessage: json?.message || `LINE API ตอบกลับสถานะ ${result.status}`,
       mode: json?.mode || 'failed',
     };
   } catch {
@@ -666,9 +715,22 @@ export async function fetchLineBridgeStatus(): Promise<{
   defaultGroupId?: string;
   groupTargets?: string[];
 }> {
+  const tryFetchJson = async (url: string) => {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const ct = String(res.headers.get('content-type') || '').toLowerCase();
+    const txt = await res.text().catch(() => '');
+    if (!ct.includes('application/json') && !txt.trim().startsWith('{')) {
+      return null;
+    }
+    return JSON.parse(txt);
+  };
+
   try {
-    const res = await fetch('/api/line/status');
-    if (!res.ok) {
+    const data =
+      (await tryFetchJson('/api/line/status')) ||
+      (await tryFetchJson('/.netlify/functions/line-send-flex'));
+    if (!data) {
       return {
         configured: false,
         loginConfigured: false,
@@ -676,7 +738,6 @@ export async function fetchLineBridgeStatus(): Promise<{
         defaultGroupId: DEFAULT_LINE_GROUP_ID,
       };
     }
-    const data = await res.json();
     return {
       configured: Boolean(data?.configured),
       loginConfigured: Boolean(data?.loginConfigured),
