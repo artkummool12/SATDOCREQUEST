@@ -5,14 +5,15 @@ export interface CorporateEmployeeSeed {
   division: string;
   position: string;
   role: string;
+  email?: string;
 }
 
 export const CORPORATE_EMPLOYEES: CorporateEmployeeSeed[] = [
-  { empNo: 'SAT0009', nameTh: 'นางสาวดวงรัตน์ ธนชัยวงศ์นาถ', department: 'Administration', division: 'HR/GA', position: 'Senior Officer', role: 'employee' },
-  { empNo: 'SAT0011', nameTh: 'นางสาวฐิตาภรณ์ เจริญวงศ์', department: 'PC&L', division: 'PC&L', position: 'Assistant Manager', role: 'manager' },
+  { empNo: 'SAT0009', nameTh: 'นางสาวดวงรัตน์ ธนชัยวงศ์นาถ', department: 'Administration', division: 'HR/GA', position: 'Senior Officer', role: 'employee', email: 'duangrat.t@suminoaapico.com' },
+  { empNo: 'SAT0011', nameTh: 'นางสาวฐิตาภรณ์ เจริญวงศ์', department: 'PC&L', division: 'PC&L', position: 'Assistant Manager', role: 'manager', email: 'thitaporn.j@suminoaapico.com' },
   { empNo: 'SAT0012', nameTh: 'นายอัฐพล สดกลาง', department: 'Production', division: 'Press', position: 'Leader Kaizen', role: 'employee' },
   { empNo: 'SAT0015', nameTh: 'นางสาวมณทา ยาวิชัย', department: 'Production', division: 'Production Office', position: 'Staff', role: 'employee' },
-  { empNo: 'SAT0016', nameTh: 'นายเอกรินทร์ สุธรรมรักษ์', department: 'QA/QC', division: 'QA', position: 'Supervisor', role: 'manager' },
+  { empNo: 'SAT0016', nameTh: 'นายเอกรินทร์ สุธรรมรักษ์', department: 'QA/QC', division: 'QA', position: 'Supervisor', role: 'manager', email: 'akekarin.s@suminoaapico.com' },
   { empNo: 'SAT0020', nameTh: 'นายสมาน บูชาธรรม', department: 'Production', division: 'Die Maintenance', position: 'Leader', role: 'employee' },
   { empNo: 'SAT0047', nameTh: 'นางสาวนัฐวรรณ ศรีทองอนันต์', department: 'Production', division: 'Assembly', position: 'Leader', role: 'employee' },
   { empNo: 'SAT0049', nameTh: 'นางสาวสินจัย มูลศรีนวล', department: 'Production', division: 'Spring', position: 'Operator', role: 'employee' },
@@ -23,12 +24,12 @@ export const CORPORATE_EMPLOYEES: CorporateEmployeeSeed[] = [
   { empNo: 'SAT0066', nameTh: 'นางสาวสุบงกช ศรีทะวงษ์', department: 'Production', division: 'Assembly', position: 'Operator', role: 'employee' },
   { empNo: 'SAT0067', nameTh: 'นางสาวลำแพน แสนกล้า', department: 'Production', division: 'Assembly', position: 'Operator', role: 'employee' },
   { empNo: 'SAT0082', nameTh: 'นายสุทิน นาคีสังข์', department: 'Production', division: 'Press', position: 'Operator', role: 'employee' },
-  { empNo: 'SAT0085', nameTh: 'นายเอกภพ เพ็ชรสุริยา', department: 'Production', division: 'Production Office', position: 'Assistant Manager', role: 'manager' },
+  { empNo: 'SAT0085', nameTh: 'นายเอกภพ เพ็ชรสุริยา', department: 'Production', division: 'Production Office', position: 'Assistant Manager', role: 'manager', email: 'ekkaphop.p@suminoaapico.com' },
   { empNo: 'SAT0087', nameTh: 'นายพัฒนา มองเพ็ชร', department: 'Production', division: 'Press', position: 'Operator', role: 'employee' },
   { empNo: 'SAT0089', nameTh: 'นางสาวอาภัสรา ทุนมี', department: 'Production', division: 'Assembly', position: 'Operator', role: 'employee' },
   { empNo: 'SAT0095', nameTh: 'นางสาวพนิดา พุทธา', department: 'Production', division: 'Spring', position: 'Operator', role: 'employee' },
   { empNo: 'SAT0106', nameTh: 'นายศุภชัย คำงาม', department: 'Production', division: 'Factory Maintenance', position: 'Leader', role: 'employee' },
-  { empNo: 'SAT0107', nameTh: 'นางสาวจิราวรรณ อินทอง', department: 'QA/QC', division: 'QC', position: 'Supervisor', role: 'manager' },
+  { empNo: 'SAT0107', nameTh: 'นางสาวจิราวรรณ อินทอง', department: 'QA/QC', division: 'QC', position: 'Supervisor', role: 'manager', email: 'jirawan.i@suminoaapico.com' },
   { empNo: 'SAT0113', nameTh: 'นางสาวศรีวรรณ กล่อมลาบ', department: 'Production', division: 'Assembly', position: 'Operator', role: 'employee' },
   { empNo: 'SAT0124', nameTh: 'นายกฤษฎา ผลาผล', department: 'Production', division: 'Spring', position: 'Operator', role: 'employee' },
   { empNo: 'SAT0132', nameTh: 'นายวสันต์ โคตรลือชา', department: 'Production', division: 'Press', position: 'Operator', role: 'employee' },
@@ -39,7 +40,7 @@ export const CORPORATE_EMPLOYEES: CorporateEmployeeSeed[] = [
   { empNo: 'SAT0155', nameTh: 'นางสาววิจิตรา ธนุการ', department: 'Production', division: 'Spring', position: 'Operator', role: 'employee' },
   { empNo: 'SAT0162', nameTh: 'นางสาวพลอยไพลิน กุจนา', department: 'Production', division: 'Assembly', position: 'Operator', role: 'employee' },
   { empNo: 'SAT0163', nameTh: 'นางสาวนฤมล อุทัยวัฒน์', department: 'Production', division: 'Production Office', position: 'Staff', role: 'employee' },
-  { empNo: 'SAT0164', nameTh: 'นางสาววาสนา ฝีมือสาร', department: 'Production', division: 'Production Office', position: 'Supervisor', role: 'manager' },
+  { empNo: 'SAT0164', nameTh: 'นางสาววาสนา ฝีมือสาร', department: 'Production', division: 'Production Office', position: 'Supervisor', role: 'manager', email: 'wassana.f@suminoaapico.com' },
   { empNo: 'SAT0182', nameTh: 'นางสาวธนาพร บุดดา', department: 'Production', division: 'Spring', position: 'Operator', role: 'employee' },
   { empNo: 'SAT0189', nameTh: 'นายณัฐพงศ์ เก่าราชการ', department: 'Production', division: 'Press', position: 'Operator', role: 'employee' },
   { empNo: 'SAT0192', nameTh: 'นายพูนศักดิ์ วิเศษลักษณ์', department: 'Production', division: 'Spring', position: 'Operator', role: 'employee' },
@@ -47,9 +48,9 @@ export const CORPORATE_EMPLOYEES: CorporateEmployeeSeed[] = [
   { empNo: 'SAT0197', nameTh: 'นางอรวรรณ แช่กลาง', department: 'Production', division: 'Press', position: 'Operator', role: 'employee' },
   { empNo: 'SAT0202', nameTh: 'นางสาวนารีรัตน์ กะหะกะษิต', department: 'Production', division: 'Production Office', position: 'Staff', role: 'employee' },
   { empNo: 'SAT0204', nameTh: 'นายสำรวย อินทร์กลาง', department: 'Production', division: 'Press', position: 'Sub Leader', role: 'employee' },
-  { empNo: 'SAT0214', nameTh: 'นางสาวเบ็ญจวรรณ ทิดชาติ', department: 'Administration', division: 'HR/GA', position: 'Assistant Manager', role: 'manager' },
+  { empNo: 'SAT0214', nameTh: 'นางสาวเบ็ญจวรรณ ทิดชาติ', department: 'Administration', division: 'HR/GA', position: 'Assistant Manager', role: 'manager', email: 'benjawan.t@suminoaapico.com' },
   { empNo: 'SAT0224', nameTh: 'นายรุ่งโรจน์ ดวงพร', department: 'Production', division: 'Spring', position: 'Operator', role: 'employee' },
-  { empNo: 'SAT0247', nameTh: 'นายธนวุฒิ พัวทวีพงศ์', department: 'Sales / Purchasing / PE', division: 'Sales / Purchasing / PE', position: 'Assistant Manager', role: 'manager' },
+  { empNo: 'SAT0247', nameTh: 'นายธนวุฒิ พัวทวีพงศ์', department: 'Sales / Purchasing / PE', division: 'Sales / Purchasing / PE', position: 'Assistant Manager', role: 'manager', email: 'thanawuth.p@suminoaapico.com' },
   { empNo: 'SAT0257', nameTh: 'นางสาวรุ่งทิวา รสโสดา', department: 'QA/QC', division: 'QA', position: 'Staff', role: 'employee' },
   { empNo: 'SAT0260', nameTh: 'นางสาวช่อลัดดา มงคลเกตุ', department: 'Production', division: 'Production Office', position: 'Staff', role: 'employee' },
   { empNo: 'SAT0270', nameTh: 'นายปิยะพงษ์ บุดดาซุย', department: 'Production', division: 'Die Maintenance', position: 'Sub Leader', role: 'employee' },
@@ -57,7 +58,7 @@ export const CORPORATE_EMPLOYEES: CorporateEmployeeSeed[] = [
   { empNo: 'SAT0288', nameTh: 'นางสาววรินทร์ลดา สืบสอน', department: 'PC&L', division: 'PC&L', position: 'Sub Leader', role: 'employee' },
   { empNo: 'SAT0290', nameTh: 'นายจรัญ ทิดชาติ', department: 'Production', division: 'Die Maintenance', position: 'Sub Leader', role: 'employee' },
   { empNo: 'SAT0299', nameTh: 'นางสาวเพชรจนา สินปักษา', department: 'Production', division: 'Spring', position: 'Operator', role: 'employee' },
-  { empNo: 'SAT0312', nameTh: 'นางสาวกฤษณา โอรักษ์', department: 'Accounting', division: 'Accounting/Finance', position: 'Supervisor', role: 'manager' },
+  { empNo: 'SAT0312', nameTh: 'นางสาวกฤษณา โอรักษ์', department: 'Accounting', division: 'Accounting/Finance', position: 'Supervisor', role: 'manager', email: 'kitsana.a@suminoaapico.com' },
   { empNo: 'SAT0322', nameTh: 'นายพิสิทธิ์ นันทบุตร', department: 'QA/QC', division: 'QC', position: 'Sub Leader', role: 'employee' },
   { empNo: 'SAT0323', nameTh: 'ส.อ. ทินกร วิหาร', department: 'QA/QC', division: 'QC', position: 'Operator', role: 'employee' },
   { empNo: 'SAT0324', nameTh: 'นางสาวกรรณภรรท สิงห์คำ', department: 'QA/QC', division: 'QA', position: 'Staff', role: 'employee' },
@@ -134,6 +135,7 @@ export function generateEmployeesSqlScript(
     division: string;
     position: string;
     role: string;
+    email?: string | null;
   }> = CORPORATE_EMPLOYEES
 ): string {
   const header = `-- ============================================================================
@@ -149,6 +151,7 @@ CREATE TABLE IF NOT EXISTS employees (
     division VARCHAR(120),
     position VARCHAR(120),
     role VARCHAR(50) DEFAULT 'employee',
+    email VARCHAR(200),
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -217,6 +220,9 @@ CREATE TABLE IF NOT EXISTS email_notifications (
     requester_uid VARCHAR(128),
     requester_department VARCHAR(120),
     recipient_email VARCHAR(200),
+    recipient_name VARCHAR(200),
+    action_url VARCHAR(300),
+    stage VARCHAR(40),
     subject VARCHAR(300) NOT NULL,
     body TEXT NOT NULL,
     status VARCHAR(32) DEFAULT 'sent',
@@ -224,12 +230,12 @@ CREATE TABLE IF NOT EXISTS email_notifications (
 );
 
 -- ข้อมูลพนักงานทั้งหมด ${records.length} รายการ
-INSERT INTO employees (emp_no, name_th, department, division, position, role) VALUES
+INSERT INTO employees (emp_no, name_th, department, division, position, role, email) VALUES
 `;
 
   const valuesLines = records.map(
     (r) =>
-      `('${escapeSql(r.empNo.trim())}', '${escapeSql(r.nameTh.trim())}', '${escapeSql(r.department.trim())}', '${escapeSql(r.division.trim())}', '${escapeSql(r.position.trim())}', '${escapeSql(r.role.trim())}')`
+      `('${escapeSql(r.empNo.trim())}', '${escapeSql(r.nameTh.trim())}', '${escapeSql(r.department.trim())}', '${escapeSql(r.division.trim())}', '${escapeSql(r.position.trim())}', '${escapeSql(r.role.trim())}', ${r.email ? `'${escapeSql(r.email.trim())}'` : 'NULL'})`
   );
 
   return (
@@ -240,6 +246,7 @@ INSERT INTO employees (emp_no, name_th, department, division, position, role) VA
     `    department = EXCLUDED.department,\n` +
     `    division = EXCLUDED.division,\n` +
     `    position = EXCLUDED.position,\n` +
-    `    role = EXCLUDED.role;\n`
+    `    role = EXCLUDED.role,\n` +
+    `    email = COALESCE(EXCLUDED.email, employees.email);\n`
   );
 }

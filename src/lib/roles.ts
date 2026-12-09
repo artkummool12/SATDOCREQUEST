@@ -17,6 +17,12 @@ export function extractPrimaryDepartment(department?: string | null): string {
   return raw.split('(')[0].trim().toLowerCase();
 }
 
+export function extractDivisionFromDepartment(department?: string | null): string {
+  const raw = String(department || '').trim();
+  const match = raw.match(/\(([^)]+)\)/);
+  return match ? match[1].trim().toLowerCase() : '';
+}
+
 export function samePrimaryDepartment(
   deptA?: string | null,
   deptB?: string | null
@@ -26,6 +32,40 @@ export function samePrimaryDepartment(
   if (!a || !b) return false;
   if (a === b) return true;
   if (a.startsWith(`${b} /`) || b.startsWith(`${a} /`)) return true;
+  if (
+    (a === 'sales / purchasing / pe' && b === 'production engineering') ||
+    (b === 'sales / purchasing / pe' && a === 'production engineering')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Checks whether a department is headed by Supervisor (role: 'manager') without a separate Assistant Manager,
+ * so its department Supervisor can approve step 1 (pending_dept_head) as well as receive step-1 routing.
+ */
+export function isSupervisorLedDepartment(department?: string | null): boolean {
+  const primary = extractPrimaryDepartment(department);
+  return primary === 'qa/qc' || primary === 'accounting';
+}
+
+export function canSupervisorActAsDeptHead(
+  user: {
+    role?: string | null;
+    department?: string | null;
+  } | null | undefined,
+  targetDepartment?: string | null
+): boolean {
+  if (!user) return false;
+  if (user.role === 'admin' || user.role === 'dept_head') return true;
+  if (
+    user.role === 'manager' &&
+    isSupervisorLedDepartment(targetDepartment) &&
+    samePrimaryDepartment(user.department, targetDepartment)
+  ) {
+    return true;
+  }
   return false;
 }
 

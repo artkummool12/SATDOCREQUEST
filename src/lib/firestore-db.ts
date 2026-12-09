@@ -20,13 +20,17 @@ import {
 } from './firebase';
 import { CORPORATE_EMPLOYEES } from './corporate-employees';
 import {
+  canSupervisorActAsDeptHead,
   canUserViewRequest,
+  extractDivisionFromDepartment,
   getUserAccessLevel,
   isHrApproverUser,
   isItOfficerUser,
+  isSupervisorLedDepartment,
   resolveRoleFromPosition,
   samePrimaryDepartment,
 } from './roles';
+import { buildFormalEmailOutput } from './email-templates';
 import {
   APP_PUBLIC_URL,
   DEFAULT_LINE_GROUP_ID,
@@ -161,6 +165,32 @@ function generateDocNumber(): string {
   return `DOC-${y}${m}${d}-${rand}`;
 }
 
+const CORPORATE_EMAIL_BY_EMP = new Map<string, string>(
+  CORPORATE_EMPLOYEES.filter((e) => Boolean(e.email)).map((e) => [
+    e.empNo.toUpperCase(),
+    String(e.email).trim(),
+  ])
+);
+
+function resolvePreferredCorporateEmail(
+  empEmail?: string | null,
+  existingEmail?: string | null,
+  empNo?: string | null
+): string {
+  const cleanEmp = String(empEmail || '').trim();
+  if (cleanEmp && !cleanEmp.endsWith('@suminoaapico.local')) {
+    return cleanEmp;
+  }
+  const cleanExisting = String(existingEmail || '').trim();
+  if (cleanExisting && !cleanExisting.endsWith('@suminoaapico.local')) {
+    return cleanExisting;
+  }
+  const code = String(empNo || '').trim().toUpperCase();
+  const seedEmail = code ? CORPORATE_EMAIL_BY_EMP.get(code) : '';
+  if (seedEmail) return seedEmail;
+  return code ? `${code.toLowerCase()}@suminoaapico.local` : '';
+}
+
 let seedPromise: Promise<void> | null = null;
 
 export async function ensureInitialEmployeesSeeded(): Promise<void> {
@@ -168,18 +198,25 @@ export async function ensureInitialEmployeesSeeded(): Promise<void> {
     seedPromise = (async () => {
       try {
         const snap = await getDocs(collection(db, 'employees'));
-        const existingIds = new Set(snap.docs.map((d) => d.id));
-        const missing = CORPORATE_EMPLOYEES.filter(
-          (emp) => !existingIds.has(emp.empNo)
-        );
+        const existingMap = new Map<string, Record<string, any>>();
+        snap.docs.forEach((d) => existingMap.set(d.id, d.data() || {}));
+        const toUpsert = CORPORATE_EMPLOYEES.filter((emp) => {
+          const prev = existingMap.get(emp.empNo);
+          if (!prev) return true;
+          if (emp.email && String(prev.email || '').trim() !== emp.email) {
+            return true;
+          }
+          return false;
+        });
 
-        if (missing.length > 0) {
+        if (toUpsert.length > 0) {
           const nowIso = new Date().toISOString();
           const chunkSize = 20;
-          for (let i = 0; i < missing.length; i += chunkSize) {
-            const chunk = missing.slice(i, i + chunkSize);
+          for (let i = 0; i < toUpsert.length; i += chunkSize) {
+            const chunk = toUpsert.slice(i, i + chunkSize);
             await Promise.all(
               chunk.map((emp) => {
+                const prev = existingMap.get(emp.empNo) || {};
                 const deptFull = emp.division
                   ? `${emp.department} (${emp.division})`
                   : emp.department;
@@ -188,15 +225,24 @@ export async function ensureInitialEmployeesSeeded(): Promise<void> {
                   emp.role,
                   deptFull
                 );
-                return setDoc(doc(db, 'employees', emp.empNo), {
+                const payload: Record<string, any> = {
                   empNo: emp.empNo,
                   nameTh: clampString(emp.nameTh, 200),
                   department: clampString(emp.department, 120),
                   division: clampString(emp.division, 120),
                   position: clampString(emp.position, 120),
                   role,
-                  createdAt: nowIso,
-                });
+                  createdAt: String(prev.createdAt || nowIso),
+                };
+                const emailVal = emp.email || prev.email || null;
+                if (emailVal) {
+                  payload.email = clampString(emailVal, 200);
+                }
+                if (prev.lineUserId) payload.lineUserId = prev.lineUserId;
+                if (prev.lineDisplayName) payload.lineDisplayName = prev.lineDisplayName;
+                if (prev.linePictureUrl) payload.linePictureUrl = prev.linePictureUrl;
+                if (prev.lineLinkedAt) payload.lineLinkedAt = prev.lineLinkedAt;
+                return setDoc(doc(db, 'employees', emp.empNo), payload);
               })
             );
           }
@@ -223,20 +269,24 @@ export interface EmployeeInput {
   division?: string;
   position?: string;
   role?: string;
+  email?: string | null;
 }
 
 function docToEmployee(
   id: string,
   data: Record<string, any>
 ): EmployeeDirectoryRecord {
+  const empNo = String(data.empNo || id);
+  const seedEmail = CORPORATE_EMAIL_BY_EMP.get(empNo.toUpperCase()) ?? null;
   return {
     id,
-    empNo: String(data.empNo || id),
+    empNo,
     nameTh: String(data.nameTh || ''),
     department: String(data.department || ''),
     division: String(data.division || ''),
     position: String(data.position || ''),
     role: String(data.role || 'employee'),
+    email: data.email ?? seedEmail,
     lineUserId: data.lineUserId ?? null,
     lineDisplayName: data.lineDisplayName ?? null,
     linePictureUrl: data.linePictureUrl ?? null,
@@ -293,6 +343,10 @@ export async function upsertEmployees(
       const position = clampString(item.position, 120);
       const deptFull = division ? `${department} (${division})` : department;
       const role = resolveRoleFromPosition(position, item.role, deptFull);
+      const email =
+        String(item.email || '').trim() ||
+        CORPORATE_EMAIL_BY_EMP.get(empNo) ||
+        '';
       return {
         empNo,
         nameTh,
@@ -300,6 +354,7 @@ export async function upsertEmployees(
         division,
         position,
         role,
+        email: email ? clampString(email, 200) : null,
       };
     })
     .filter((item) => item.empNo.length > 0 && item.nameTh.length > 0);
@@ -324,6 +379,7 @@ export async function upsertEmployees(
         typeof prev?.createdAt === 'string' && prev.createdAt
           ? prev.createdAt
           : nowIso;
+      const resolvedEmail = row.email || prev?.email || null;
       const payload: Record<string, any> = {
         empNo: row.empNo,
         nameTh: row.nameTh,
@@ -333,6 +389,7 @@ export async function upsertEmployees(
         role: row.role,
         createdAt,
       };
+      if (resolvedEmail) payload.email = resolvedEmail;
       if (prev?.lineUserId) payload.lineUserId = prev.lineUserId;
       if (prev?.lineDisplayName) payload.lineDisplayName = prev.lineDisplayName;
       if (prev?.linePictureUrl) payload.linePictureUrl = prev.linePictureUrl;
@@ -481,8 +538,11 @@ export async function loginOrSyncEmployeeUser(
       uid: empUid,
       name: clampString(emp.nameTh, 200),
       email: clampString(
-        existingData?.email ||
-          `${normalizedCode.toLowerCase()}@suminoaapico.local`,
+        resolvePreferredCorporateEmail(
+          emp.email,
+          existingData?.email,
+          normalizedCode
+        ),
         200
       ),
       employeeCode: clampString(normalizedCode, 32),
@@ -842,7 +902,7 @@ export async function linkLineAccountToEmployee(
     const empRef = doc(db, 'employees', emp.empNo);
     const empSnap = await getDoc(empRef);
     const empRaw = empSnap.exists() ? empSnap.data() : {};
-    const updatedEmpPayload = {
+    const updatedEmpPayload: Record<string, any> = {
       empNo: emp.empNo,
       nameTh: clampString(empRaw.nameTh || emp.nameTh, 200),
       department: clampString(empRaw.department || emp.department, 120),
@@ -852,6 +912,11 @@ export async function linkLineAccountToEmployee(
       createdAt: String(empRaw.createdAt || emp.createdAt || nowIso),
       ...lineFields,
     };
+    const empCorporateEmail =
+      emp.email || empRaw.email || CORPORATE_EMAIL_BY_EMP.get(emp.empNo) || null;
+    if (empCorporateEmail) {
+      updatedEmpPayload.email = clampString(empCorporateEmail, 200);
+    }
     await setDoc(empRef, updatedEmpPayload);
 
     const updatedEmp = docToEmployee(emp.empNo, updatedEmpPayload);
@@ -880,8 +945,11 @@ export async function linkLineAccountToEmployee(
       uid: empUid,
       name: clampString(updatedEmp.nameTh, 200),
       email: clampString(
-        existingUserRaw?.email ||
-          `${emp.empNo.toLowerCase()}@suminoaapico.local`,
+        resolvePreferredCorporateEmail(
+          updatedEmp.email,
+          existingUserRaw?.email,
+          emp.empNo
+        ),
         200
       ),
       employeeCode: emp.empNo,
@@ -1114,6 +1182,9 @@ export async function getRequestDetail(
           requesterUid: n.requesterUid ?? null,
           requesterDepartment: n.requesterDepartment ?? null,
           recipientEmail: n.recipientEmail ?? null,
+          recipientName: n.recipientName ?? null,
+          actionUrl: n.actionUrl ?? null,
+          stage: n.stage ?? null,
           subject: String(n.subject || ''),
           body: String(n.body || ''),
           status: String(n.status || 'sent'),
@@ -1218,9 +1289,17 @@ export async function createDocumentRequest(
     );
   }
 
-  // Trigger targeted private LINE Flex notification non-blocking
-  const formTitle = FORM_TITLE_TH[payload.formType] || payload.formType;
   const reqObj = docToRequest(requestId, reqDocData);
+
+  // Create formal department-supervisor approval request email non-blocking
+  void createFormalStageEmailNotification({
+    req: reqObj,
+    stage: 'pending_dept_head',
+    nowIso,
+    excludeUid: user.uid,
+  });
+
+  // Trigger targeted private LINE Flex notification non-blocking
   void dispatchTargetedWorkflowLine({
     req: reqObj,
     eventType: 'submitted',
@@ -1309,7 +1388,7 @@ export async function processApprovalAction(
     const canReject =
       actorIsAdmin ||
       (current.status === 'pending_dept_head' &&
-        actor.role === 'dept_head' &&
+        canSupervisorActAsDeptHead(actor, current.requesterDepartment) &&
         inActorScope) ||
       (current.status === 'pending_hr' && (actorIsHr || canActItStep)) ||
       (current.status === 'pending_manager' &&
@@ -1340,25 +1419,14 @@ export async function processApprovalAction(
     };
     logAction = 'rejected';
     logComment = reason;
-    notificationToCreate = {
-      requestId: id,
-      docNumber: clampString(current.docNumber, 40),
-      requesterUid: clampString(current.requesterUid, 128),
-      requesterDepartment: clampString(current.requesterDepartment, 120),
-      recipientEmail: clampString(current.requesterEmail, 200),
-      subject: clampString(
-        `[DocFlow TH] แจ้งผลการพิจารณา: ${current.docNumber} (${formTitle}) - ไม่อนุมัติ`,
-        300
-      ),
-      body: clampString(
-        `เรียน คุณ${current.requesterName}\n\nเอกสารเลขที่ ${current.docNumber} (${formTitle}) ไม่ได้รับการอนุมัติจาก ${actor.name}\nเหตุผล: ${reason}\n\nกรุณาตรวจสอบรายละเอียดในระบบคำร้องเอกสาร`,
-        5000
-      ),
-      status: 'sent',
-      sentAt: nowIso,
-    };
   } else if (current.status === 'pending_dept_head') {
-    if (!(actorIsAdmin || (actor.role === 'dept_head' && inActorScope))) {
+    if (
+      !(
+        actorIsAdmin ||
+        (canSupervisorActAsDeptHead(actor, current.requesterDepartment) &&
+          inActorScope)
+      )
+    ) {
       throw new Error('บทบาทของคุณไม่มีสิทธิ์อนุมัติในขั้นตอนหัวหน้าแผนก');
     }
     if (isFingerScanRequest) {
@@ -1370,30 +1438,13 @@ export async function processApprovalAction(
         deptHeadApprovedAt: nowIso,
         updatedAt: nowIso,
       };
-      logRole = 'dept_head';
+      logRole = actor.role === 'manager' ? 'manager' : 'dept_head';
       logAction = 'approved_dept_head';
       logComment = clampString(
         payload.comment ||
           'หัวหน้าแผนกอนุมัติขั้นสุดท้ายเรียบร้อยแล้ว (ใบไม่ได้สแกนนิ้ว 2 ขั้นตอน)',
         1000
       );
-      notificationToCreate = {
-        requestId: id,
-        docNumber: clampString(current.docNumber, 40),
-        requesterUid: clampString(current.requesterUid, 128),
-        requesterDepartment: clampString(current.requesterDepartment, 120),
-        recipientEmail: clampString(current.requesterEmail, 200),
-        subject: clampString(
-          `[DocFlow TH] อนุมัติเรียบร้อยแล้ว: ${current.docNumber} (${formTitle})`,
-          300
-        ),
-        body: clampString(
-          `เรียน คุณ${current.requesterName}\n\nคำร้องเอกสารเลขที่ ${current.docNumber} (${formTitle}) ได้รับการอนุมัติจากหัวหน้าแผนก (${actor.name}) ครบทั้ง 2 ขั้นตอนเรียบร้อยแล้ว (พนักงานผู้ร้องขอ -> หัวหน้าแผนก)`,
-          5000
-        ),
-        status: 'sent',
-        sentAt: nowIso,
-      };
     } else {
       patch = {
         status: 'pending_hr',
@@ -1403,7 +1454,7 @@ export async function processApprovalAction(
         deptHeadApprovedAt: nowIso,
         updatedAt: nowIso,
       };
-      logRole = 'dept_head';
+      logRole = actor.role === 'manager' ? 'manager' : 'dept_head';
       logAction = 'approved_dept_head';
       logComment = clampString(
         payload.comment ||
@@ -1451,29 +1502,6 @@ export async function processApprovalAction(
           'ฝ่ายบุคคล / เจ้าหน้าที่ IT (SAT0417) อนุมัติขั้นสุดท้ายเรียบร้อยแล้ว',
         1000
       );
-      notificationToCreate = {
-        requestId: id,
-        docNumber: clampString(current.docNumber, 40),
-        requesterUid: clampString(current.requesterUid, 128),
-        requesterDepartment: clampString(current.requesterDepartment, 120),
-        recipientEmail: clampString(current.requesterEmail, 200),
-        subject: clampString(
-          `[DocFlow TH] เอกสารสารสนเทศอนุมัติเรียบร้อยแล้ว: ${current.docNumber} (${formTitle})`,
-          300
-        ),
-        body: clampString(
-          `เรียน คุณ${current.requesterName}\n\nคำร้องเอกสารสารสนเทศเลขที่ ${current.docNumber} (${formTitle}) ได้รับการอนุมัติครบทั้ง 3 ขั้นตอนแล้ว (พนักงาน -> หัวหน้าแผนก -> ฝ่ายบุคคล / เจ้าหน้าที่ IT SAT0417)\nช่องทางการรับเอกสารที่เลือก: ${
-            current.deliveryMethod === 'hardcopy'
-              ? 'เอกสารตัวจริง (Hardcopy)'
-              : current.deliveryMethod === 'letter'
-              ? 'จดหมาย / ไปรษณีย์ภายใน'
-              : 'ไฟล์ PDF'
-          }\n\nกรุณาเข้าสู่ระบบเพื่อตรวจสอบหรือยืนยันการรับเอกสาร`,
-          5000
-        ),
-        status: 'sent',
-        sentAt: nowIso,
-      };
     } else {
       patch = {
         status: 'pending_manager',
@@ -1508,29 +1536,6 @@ export async function processApprovalAction(
       payload.comment || 'ผู้บริหารอนุมัติขั้นสุดท้ายเรียบร้อยแล้ว',
       1000
     );
-    notificationToCreate = {
-      requestId: id,
-      docNumber: clampString(current.docNumber, 40),
-      requesterUid: clampString(current.requesterUid, 128),
-      requesterDepartment: clampString(current.requesterDepartment, 120),
-      recipientEmail: clampString(current.requesterEmail, 200),
-      subject: clampString(
-        `[DocFlow TH] เอกสารอนุมัติเรียบร้อยแล้ว: ${current.docNumber} (${formTitle})`,
-        300
-      ),
-      body: clampString(
-        `เรียน คุณ${current.requesterName}\n\nคำร้องเอกสารเลขที่ ${current.docNumber} (${formTitle}) ได้รับการอนุมัติครบทุกขั้นตอนแล้ว\nช่องทางการรับเอกสารที่เลือก: ${
-          current.deliveryMethod === 'hardcopy'
-            ? 'เอกสารตัวจริง (Hardcopy)'
-            : current.deliveryMethod === 'letter'
-            ? 'จดหมาย / ไปรษณีย์ภายใน'
-            : 'ไฟล์ PDF'
-        }\n\nกรุณาเข้าสู่ระบบเพื่อกด "ยืนยันการรับเอกสาร" และลงลายมือชื่อรับเอกสาร`,
-        5000
-      ),
-      status: 'sent',
-      sentAt: nowIso,
-    };
   } else {
     throw new Error('สถานะปัจจุบันของเอกสารไม่สามารถดำเนินการนี้ได้');
   }
@@ -1561,23 +1566,27 @@ export async function processApprovalAction(
     );
   }
 
-  if (notificationToCreate) {
-    const notifId = createId('notif');
-    try {
-      await setDoc(
-        doc(db, 'email_notifications', notifId),
-        notificationToCreate
-      );
-    } catch (error) {
-      handleFirestoreError(
-        error,
-        OperationType.CREATE,
-        `email_notifications/${notifId}`
-      );
-    }
-  }
-
   const nextStatus = String(patch.status || current.status);
+  if (
+    nextStatus === 'pending_hr' ||
+    nextStatus === 'pending_manager' ||
+    nextStatus === 'approved' ||
+    nextStatus === 'rejected'
+  ) {
+    const updatedSnapshot: DocumentRequest = {
+      ...current,
+      ...patch,
+      status: nextStatus as RequestStatus,
+    };
+    await createFormalStageEmailNotification({
+      req: updatedSnapshot,
+      stage: nextStatus,
+      actorName: actor.name,
+      comment: payload.action === 'reject' ? logComment : payload.comment?.trim(),
+      nowIso,
+      excludeUid: actor.uid,
+    });
+  }
   const lineEventType: LineFlexEventType =
     payload.action === 'receive'
       ? 'completed'
@@ -1698,6 +1707,9 @@ export async function listEmailNotifications(
           requesterUid: n.requesterUid ?? null,
           requesterDepartment: n.requesterDepartment ?? null,
           recipientEmail: n.recipientEmail ?? null,
+          recipientName: n.recipientName ?? null,
+          actionUrl: n.actionUrl ?? null,
+          stage: n.stage ?? null,
           subject: String(n.subject || ''),
           body: String(n.body || ''),
           status: String(n.status || 'sent'),
@@ -1707,6 +1719,320 @@ export async function listEmailNotifications(
       .filter((n) => visibleIds.has(n.requestId));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'email_notifications');
+  }
+}
+
+export interface EmailRecipientCandidate {
+  uid: string;
+  empNo: string;
+  name: string;
+  role: UserRole;
+  position: string;
+  department: string;
+  division: string;
+  email: string;
+}
+
+async function listDirectoryEmailCandidates(): Promise<
+  EmailRecipientCandidate[]
+> {
+  const [empSnap, usersSnap] = await Promise.all([
+    getDocs(collection(db, 'employees')).catch(() => null),
+    getDocs(collection(db, 'users')).catch(() => null),
+  ]);
+
+  const byKey = new Map<string, EmailRecipientCandidate>();
+
+  for (const seed of CORPORATE_EMPLOYEES) {
+    if (!seed.email) continue;
+    const dept = seed.division
+      ? `${seed.department} (${seed.division})`
+      : seed.department;
+    byKey.set(`emp:${seed.empNo}`, {
+      uid: `emp:${seed.empNo}`,
+      empNo: seed.empNo,
+      name: seed.nameTh,
+      role: resolveRoleFromPosition(seed.position, seed.role, dept),
+      position: seed.position,
+      department: dept,
+      division: seed.division.toLowerCase(),
+      email: seed.email,
+    });
+  }
+
+  if (empSnap) {
+    empSnap.docs.forEach((d) => {
+      const data = d.data();
+      const empNo = String(data.empNo || d.id).trim().toUpperCase();
+      const seedEmail = CORPORATE_EMAIL_BY_EMP.get(empNo) || '';
+      const email = String(data.email || seedEmail || '').trim();
+      if (!email || email.endsWith('@suminoaapico.local')) return;
+      const division = String(data.division || '').trim();
+      const dept = division
+        ? `${data.department} (${division})`
+        : String(data.department || '');
+      byKey.set(`emp:${empNo}`, {
+        uid: `emp:${empNo}`,
+        empNo,
+        name: String(data.nameTh || empNo),
+        role: resolveRoleFromPosition(data.position, data.role, dept),
+        position: String(data.position || ''),
+        department: dept,
+        division: division.toLowerCase(),
+        email,
+      });
+    });
+  }
+
+  if (usersSnap) {
+    usersSnap.docs.forEach((d) => {
+      const data = d.data();
+      const empNo = String(data.employeeCode || '').trim().toUpperCase();
+      const seedEmail = empNo ? CORPORATE_EMAIL_BY_EMP.get(empNo) || '' : '';
+      const email = String(data.email || seedEmail || '').trim();
+      if (!email || email.endsWith('@suminoaapico.local')) return;
+      const uid = String(data.uid || d.id);
+      const key = empNo ? `emp:${empNo}` : uid;
+      const existing = byKey.get(key);
+      const dept = String(data.department || existing?.department || '');
+      byKey.set(key, {
+        uid,
+        empNo: empNo || existing?.empNo || '',
+        name: String(data.name || existing?.name || empNo || uid),
+        role: resolveRoleFromPosition(
+          String(data.position || existing?.position || ''),
+          String(data.role || existing?.role || 'employee'),
+          dept
+        ),
+        position: String(data.position || existing?.position || ''),
+        department: dept,
+        division:
+          extractDivisionFromDepartment(dept) || existing?.division || '',
+        email,
+      });
+    });
+  }
+
+  return Array.from(byKey.values());
+}
+
+export async function resolveEmailRecipientsForStage(params: {
+  req: Pick<
+    DocumentRequest,
+    | 'formType'
+    | 'requesterUid'
+    | 'requesterEmployeeCode'
+    | 'requesterName'
+    | 'requesterEmail'
+    | 'requesterDepartment'
+    | 'formData'
+  >;
+  stage:
+    | 'pending_dept_head'
+    | 'pending_hr'
+    | 'pending_manager'
+    | 'approved'
+    | 'rejected';
+  excludeUid?: string;
+}): Promise<{
+  emails: string[];
+  names: string[];
+  positionLabel: string;
+}> {
+  const candidates = await listDirectoryEmailCandidates();
+  const reqEmpCode = String(
+    params.req.requesterEmployeeCode ||
+      params.req.formData?.employeeCode ||
+      ''
+  )
+    .trim()
+    .toUpperCase();
+  const reqDivision = extractDivisionFromDepartment(
+    params.req.requesterDepartment
+  );
+
+  let matched: EmailRecipientCandidate[] = [];
+  let positionLabel = 'ผู้อนุมัติที่เกี่ยวข้อง';
+
+  if (params.stage === 'pending_dept_head') {
+    positionLabel = 'หัวหน้าแผนก / ผู้บังคับบัญชา';
+    const sameDeptSupervisors = candidates.filter(
+      (c) =>
+        samePrimaryDepartment(c.department, params.req.requesterDepartment) &&
+        (c.role === 'dept_head' || c.role === 'manager') &&
+        c.uid !== params.excludeUid &&
+        !(reqEmpCode && c.empNo === reqEmpCode)
+    );
+
+    const deptHeads = sameDeptSupervisors.filter((c) => c.role === 'dept_head');
+    if (deptHeads.length > 0) {
+      const divMatched = reqDivision
+        ? deptHeads.filter((c) => c.division === reqDivision)
+        : [];
+      matched = divMatched.length > 0 ? divMatched : deptHeads;
+    } else if (sameDeptSupervisors.length > 0) {
+      const divMatched = reqDivision
+        ? sameDeptSupervisors.filter(
+            (c) =>
+              c.division === reqDivision ||
+              (reqDivision === 'qms' && c.division === 'qa')
+          )
+        : [];
+      matched = divMatched.length > 0 ? divMatched : sameDeptSupervisors;
+    }
+  } else if (params.stage === 'pending_hr') {
+    positionLabel =
+      params.req.formType === 'F-GA-007'
+        ? 'เจ้าหน้าที่ฝ่ายบุคคล / สารสนเทศ (IT)'
+        : 'เจ้าหน้าที่ฝ่ายบุคคล';
+    matched = candidates.filter(
+      (c) =>
+        (isHrApproverUser(c) ||
+          (params.req.formType === 'F-GA-007' &&
+            isItOfficerUser({
+              uid: c.uid,
+              employeeCode: c.empNo,
+              position: c.position,
+            }))) &&
+        c.uid !== params.excludeUid
+    );
+    if (matched.length === 0) {
+      matched = candidates.filter((c) => isHrApproverUser(c));
+    }
+  } else if (params.stage === 'pending_manager') {
+    positionLabel = 'ผู้บริหาร / ผู้บังคับบัญชา';
+    const deptManagers = candidates.filter(
+      (c) =>
+        c.role === 'manager' &&
+        samePrimaryDepartment(c.department, params.req.requesterDepartment) &&
+        c.uid !== params.excludeUid
+    );
+    if (deptManagers.length > 0) {
+      const divMatched = reqDivision
+        ? deptManagers.filter(
+            (c) =>
+              c.division === reqDivision ||
+              (reqDivision === 'qms' && c.division === 'qa')
+          )
+        : [];
+      matched = divMatched.length > 0 ? divMatched : deptManagers;
+    } else {
+      const deptHeadFallback = candidates.filter(
+        (c) =>
+          (c.role === 'dept_head' || c.role === 'manager') &&
+          samePrimaryDepartment(c.department, params.req.requesterDepartment)
+      );
+      matched =
+        deptHeadFallback.length > 0
+          ? deptHeadFallback
+          : candidates.filter((c) => c.role === 'manager' || c.role === 'admin');
+    }
+  } else {
+    positionLabel = 'พนักงานผู้ยื่นคำร้อง';
+    const requesterCandidate = candidates.find(
+      (c) =>
+        c.uid === params.req.requesterUid ||
+        (reqEmpCode && c.empNo === reqEmpCode)
+    );
+    if (requesterCandidate) {
+      matched = [requesterCandidate];
+    }
+  }
+
+  const emails = Array.from(
+    new Set(matched.map((c) => c.email).filter(Boolean))
+  );
+  const names = Array.from(
+    new Set(
+      matched.map((c) => (c.empNo ? `${c.name} (${c.empNo})` : c.name))
+    )
+  );
+
+  if (emails.length === 0 && (params.stage === 'approved' || params.stage === 'rejected')) {
+    const reqMail = String(params.req.requesterEmail || '').trim();
+    if (reqMail) emails.push(reqMail);
+    if (params.req.requesterName) names.push(params.req.requesterName);
+  }
+
+  return { emails, names, positionLabel };
+}
+
+export async function createFormalStageEmailNotification(params: {
+  req: DocumentRequest;
+  stage:
+    | 'pending_dept_head'
+    | 'pending_hr'
+    | 'pending_manager'
+    | 'approved'
+    | 'rejected';
+  actorName?: string;
+  comment?: string;
+  nowIso?: string;
+  excludeUid?: string;
+}): Promise<EmailNotification | null> {
+  const sentAt = params.nowIso || new Date().toISOString();
+  const recipients = await resolveEmailRecipientsForStage({
+    req: params.req,
+    stage: params.stage,
+    excludeUid: params.excludeUid,
+  });
+
+  const recipientEmail = clampString(
+    recipients.emails.join(', ') ||
+      params.req.requesterEmail ||
+      'duangrat.t@suminoaapico.com',
+    200
+  );
+  const recipientName = clampString(
+    recipients.names.join(', ') ||
+      (params.stage === 'pending_dept_head'
+        ? `หัวหน้าแผนก ${params.req.requesterDepartment}`
+        : params.stage === 'pending_hr'
+        ? 'นางสาวดวงรัตน์ ธนชัยวงศ์นาถ (SAT0009)'
+        : params.req.requesterName),
+    200
+  );
+
+  const draft = buildFormalEmailOutput({
+    requestId: params.req.id,
+    docNumber: params.req.docNumber,
+    formType: params.req.formType,
+    requesterName: params.req.requesterName,
+    requesterEmployeeCode: params.req.requesterEmployeeCode,
+    requesterDepartment: params.req.requesterDepartment,
+    deliveryMethod: params.req.deliveryMethod,
+    formData: params.req.formData,
+    stage: params.stage,
+    recipientName,
+    recipientEmail,
+    recipientPositionLabel: recipients.positionLabel,
+    actorName: params.actorName,
+    comment: params.comment,
+    createdAt: sentAt,
+  });
+
+  const notifId = createId('notif');
+  const recordData = {
+    requestId: clampString(params.req.id, 128),
+    docNumber: clampString(params.req.docNumber, 40),
+    requesterUid: clampString(params.req.requesterUid, 128),
+    requesterDepartment: clampString(params.req.requesterDepartment, 120),
+    recipientEmail,
+    recipientName,
+    actionUrl: clampString(draft.actionUrl, 300),
+    stage: clampString(params.stage, 40),
+    subject: clampString(draft.subject, 300),
+    body: clampString(draft.body, 5000),
+    status: 'sent' as const,
+    sentAt,
+  };
+
+  try {
+    await setDoc(doc(db, 'email_notifications', notifId), recordData);
+    return { id: notifId, ...recordData };
+  } catch (error) {
+    console.error('Failed to persist formal email notification:', error);
+    return null;
   }
 }
 
@@ -1812,15 +2138,26 @@ export async function resolveLineRecipientsForStage(params: {
 
   const stepMatches: LineStaffCandidate[] = [];
   const nextStatus = params.nextStatus;
+  const reqDivision = extractDivisionFromDepartment(
+    params.req.requesterDepartment
+  );
 
   if (nextStatus === 'pending_dept_head') {
-    for (const c of candidates) {
-      if (
-        c.role === 'dept_head' &&
-        samePrimaryDepartment(c.department, params.req.requesterDepartment)
-      ) {
-        stepMatches.push(c);
-      }
+    const isSupLed = isSupervisorLedDepartment(params.req.requesterDepartment);
+    const sameDeptPool = candidates.filter((c) =>
+      samePrimaryDepartment(c.department, params.req.requesterDepartment)
+    );
+    const deptHeadMatches = sameDeptPool.filter((c) => c.role === 'dept_head');
+    if (deptHeadMatches.length > 0) {
+      stepMatches.push(...deptHeadMatches);
+    } else if (isSupLed) {
+      const supMatches = sameDeptPool.filter((c) => c.role === 'manager');
+      const divMatches = reqDivision
+        ? supMatches.filter(
+            (c) => extractDivisionFromDepartment(c.department) === reqDivision
+          )
+        : [];
+      stepMatches.push(...(divMatches.length > 0 ? divMatches : supMatches));
     }
   } else if (nextStatus === 'pending_hr') {
     for (const c of candidates) {
@@ -2194,9 +2531,12 @@ export function buildBellNotificationsForUser(
       }
       message = `${req.docNumber} (${formTitle}) · ${req.requesterName} [${req.requesterDepartment}]`;
     } else if (level === 'supervisor') {
+      const isSupLed = isSupervisorLedDepartment(req.requesterDepartment);
       const needsMyAction =
         (user.role === 'dept_head' && req.status === 'pending_dept_head') ||
-        (user.role === 'manager' && req.status === 'pending_manager') ||
+        (user.role === 'manager' &&
+          (req.status === 'pending_manager' ||
+            (isSupLed && req.status === 'pending_dept_head'))) ||
         (isOwn && req.status === 'approved' && !isFingerScanRequest);
 
       if (needsMyAction) {
@@ -2286,7 +2626,23 @@ export async function repairAndSyncDatabase(): Promise<{
   empSnap.forEach((d) => empMap.set(d.id, d.data() || {}));
 
   const existingUsers = new Set<string>();
-  userSnap.forEach((d) => existingUsers.add(d.id));
+  for (const uDoc of userSnap.docs) {
+    existingUsers.add(uDoc.id);
+    const uData = uDoc.data() || {};
+    const empCode = String(uData.employeeCode || '').trim().toUpperCase();
+    const preferredEmail = empCode
+      ? CORPORATE_EMAIL_BY_EMP.get(empCode) || empMap.get(empCode)?.email
+      : null;
+    if (
+      preferredEmail &&
+      (!uData.email || String(uData.email).endsWith('@suminoaapico.local'))
+    ) {
+      await setDoc(doc(db, 'users', uDoc.id), {
+        ...uData,
+        email: clampString(preferredEmail, 200),
+      }).catch(() => {});
+    }
+  }
 
   const existingEmailReqIds = new Set<string>();
   emailSnap.forEach((d) => {
@@ -2307,7 +2663,7 @@ export async function repairAndSyncDatabase(): Promise<{
       await setDoc(doc(db, 'users', r.requesterUid), {
         uid: r.requesterUid,
         name: String(e.nameTh || r.requesterName),
-        email: r.requesterEmail || `${reqCode.toLowerCase()}@suminoaapico.local`,
+        email: resolvePreferredCorporateEmail(e.email, r.requesterEmail, reqCode),
         employeeCode: reqCode,
         position: String(e.position || ''),
         department: dept,
@@ -2334,30 +2690,20 @@ export async function repairAndSyncDatabase(): Promise<{
     }
 
     if (
-      (r.status === 'approved' || r.status === 'completed' || r.status === 'rejected') &&
+      ['pending_dept_head', 'pending_hr', 'pending_manager', 'approved', 'completed', 'rejected'].includes(r.status) &&
       !existingEmailReqIds.has(r.id)
     ) {
-      const formTitle = FORM_TITLE_TH[r.formType] || r.formType;
-      const isRej = r.status === 'rejected';
-      await setDoc(doc(db, 'email_notifications', `notif_restore_${r.id}`), {
-        requestId: r.id,
-        docNumber: clampString(r.docNumber, 40),
-        requesterUid: clampString(r.requesterUid, 128),
-        requesterDepartment: clampString(r.requesterDepartment, 120),
-        recipientEmail: clampString(r.requesterEmail, 200),
-        subject: clampString(
-          `[DocFlow TH] ${isRej ? 'แจ้งผลการพิจารณา (ไม่อนุมัติ)' : 'เอกสารอนุมัติเรียบร้อยแล้ว'}: ${r.docNumber} (${formTitle})`,
-          300
-        ),
-        body: clampString(
-          `เรียน คุณ${r.requesterName}\n\nคำร้องเอกสารเลขที่ ${r.docNumber} (${formTitle}) สถานะ: ${STATUS_TH_SHORT[r.status] || r.status}`,
-          5000
-        ),
-        status: 'sent',
-        sentAt: r.updatedAt || r.createdAt || nowIso,
-      }).catch(() => {});
-      existingEmailReqIds.add(r.id);
-      emailsRestored += 1;
+      const stageForRestore =
+        r.status === 'completed' ? 'approved' : (r.status as 'pending_dept_head' | 'pending_hr' | 'pending_manager' | 'approved' | 'rejected');
+      const restoredNotif = await createFormalStageEmailNotification({
+        req: r,
+        stage: stageForRestore,
+        nowIso: r.updatedAt || r.createdAt || nowIso,
+      });
+      if (restoredNotif) {
+        existingEmailReqIds.add(r.id);
+        emailsRestored += 1;
+      }
     }
   }
 

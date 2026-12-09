@@ -44,6 +44,7 @@ export interface EmployeeDirectoryRecord {
   division: string;
   position: string;
   role: string;
+  email?: string | null;
   lineUserId?: string | null;
   lineDisplayName?: string | null;
   linePictureUrl?: string | null;
@@ -107,6 +108,9 @@ export interface EmailNotification {
   requesterUid?: string | null;
   requesterDepartment?: string | null;
   recipientEmail?: string | null;
+  recipientName?: string | null;
+  actionUrl?: string | null;
+  stage?: string | null;
   subject: string;
   body: string;
   status: string;

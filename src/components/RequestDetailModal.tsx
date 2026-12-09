@@ -10,11 +10,15 @@ import {
   UserCheck,
   MessageSquarePlus,
   Send,
+  Copy,
+  Check,
+  ExternalLink,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
   getRequestDetail,
   processApprovalAction,
+  resolveEmailRecipientsForStage,
   resolveLineRecipientsForStage,
   sendAndLogLineFlex,
   updateItRequestComment,
@@ -32,7 +36,16 @@ import {
 } from '../types/document';
 import { OfficialFormRenderer } from './forms/OfficialFormRenderer';
 import { SignaturePad } from './SignaturePad';
-import { isHrApproverUser, isItOfficerUser } from '../lib/roles';
+import {
+  canSupervisorActAsDeptHead,
+  isHrApproverUser,
+  isItOfficerUser,
+} from '../lib/roles';
+import {
+  buildFormalEmailForRequestSnapshot,
+  type FormalEmailOutput,
+} from '../lib/email-templates';
+import { buildRequestDeepLink } from '../lib/line-flex';
 
 interface RequestDetailModalProps {
   requestId: string;
@@ -68,6 +81,12 @@ export const RequestDetailModal: React.FC<RequestDetailModalProps> = ({
   const [lineDispatchBanner, setLineDispatchBanner] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [copiedEmailKey, setCopiedEmailKey] = useState<string | null>(null);
+  const [liveStageEmail, setLiveStageEmail] = useState<{
+    recipientEmail: string;
+    recipientName: string;
+    draft: FormalEmailOutput;
+  } | null>(null);
 
   const loadDetail = async () => {
     if (!dbUser) return;
@@ -78,11 +97,45 @@ export const RequestDetailModal: React.FC<RequestDetailModalProps> = ({
       if (!detail) {
         setError('ไม่พบเอกสารคำร้องที่ระบุ');
         setRequest(null);
+        setLiveStageEmail(null);
       } else {
         setRequest(detail.request);
         setItCommentInput(detail.request.itComment || '');
         setLogs(detail.logs);
         setNotifications(detail.notifications);
+
+        const stageForDraft =
+          detail.request.status === 'completed'
+            ? 'approved'
+            : (detail.request.status as
+                | 'pending_dept_head'
+                | 'pending_hr'
+                | 'pending_manager'
+                | 'approved'
+                | 'rejected');
+        const resolved = await resolveEmailRecipientsForStage({
+          req: detail.request,
+          stage: stageForDraft,
+        });
+        const rEmail =
+          resolved.emails.join(', ') ||
+          detail.request.requesterEmail ||
+          'duangrat.t@suminoaapico.com';
+        const rName =
+          resolved.names.join(', ') || detail.request.requesterName;
+        setLiveStageEmail({
+          recipientEmail: rEmail,
+          recipientName: rName,
+          draft: buildFormalEmailForRequestSnapshot(
+            detail.request,
+            {
+              email: rEmail,
+              name: rName,
+              positionLabel: resolved.positionLabel,
+            },
+            stageForDraft
+          ),
+        });
       }
     } catch (err: any) {
       setError(err.message || 'ไม่สามารถโหลดข้อมูลเอกสารได้');
@@ -143,7 +196,7 @@ export const RequestDetailModal: React.FC<RequestDetailModalProps> = ({
   const canApproveCurrentStep =
     dbUser &&
     ((request.status === 'pending_dept_head' &&
-      (dbUser.role === 'dept_head' || dbUser.role === 'admin')) ||
+      canSupervisorActAsDeptHead(dbUser, request.requesterDepartment)) ||
       (request.status === 'pending_hr' &&
         (isHrApproverUser(dbUser) ||
           dbUser.role === 'admin' ||
@@ -723,41 +776,138 @@ export const RequestDetailModal: React.FC<RequestDetailModalProps> = ({
           </div>
         </div>
 
-        <div className="border border-slate-200 bg-white rounded-lg p-5">
-          <h3 className="text-sm font-bold text-slate-900 mb-3 flex items-center gap-2">
-            <Mail className="w-4 h-4 text-blue-900" />
-            <span>บันทึกการส่งอีเมลแจ้งเตือนอัตโนมัติ</span>
-          </h3>
-          {notifications.length === 0 ? (
-            <p className="text-xs text-slate-500 py-4">
-              ระบบจะส่งอีเมลแจ้งเตือนไปยังผู้ยื่นคำร้อง ({request.requesterEmail}) โดยอัตโนมัติเมื่อเอกสารผ่านการอนุมัติขั้นสุดท้ายหรือถูกปฏิเสธ
-            </p>
-          ) : (
-            <div className="space-y-3">
-              {notifications.map((n) => (
-                <div
-                  key={n.id}
-                  className="border border-slate-200 bg-slate-50/50 rounded-lg p-3 space-y-1.5"
+        <div className="border border-slate-200 bg-white rounded-lg p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Mail className="w-4 h-4 text-blue-900" />
+              <span>ข้อความอีเมลทางการขออนุมัติ &amp; ลิงก์เข้าระบบ</span>
+            </h3>
+            {liveStageEmail && (
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href={liveStageEmail.draft.mailtoHref}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded-md hover:bg-emerald-800 transition-colors"
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-emerald-700">
-                      ส่งถึง: {n.recipientEmail}
-                    </span>
-                    <span className="text-slate-400 tabular-nums">
-                      {new Date(n.sentAt).toLocaleString('th-TH', {
-                        dateStyle: 'short',
-                        timeStyle: 'short',
-                      })}
-                    </span>
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>เปิดส่งอีเมล (Mailto)</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const plain = `${liveStageEmail.draft.subject}\n\n${liveStageEmail.draft.body}`;
+                    try {
+                      if (
+                        typeof ClipboardItem !== 'undefined' &&
+                        navigator.clipboard.write
+                      ) {
+                        await navigator.clipboard.write([
+                          new ClipboardItem({
+                            'text/plain': new Blob([plain], {
+                              type: 'text/plain',
+                            }),
+                            'text/html': new Blob(
+                              [liveStageEmail.draft.htmlBody],
+                              { type: 'text/html' }
+                            ),
+                          }),
+                        ]);
+                      } else {
+                        await navigator.clipboard.writeText(plain);
+                      }
+                      setCopiedEmailKey('live');
+                      window.setTimeout(() => setCopiedEmailKey(null), 2000);
+                    } catch {
+                      // ignore clipboard error
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 bg-white rounded-md hover:bg-slate-50 transition-colors"
+                >
+                  {copiedEmailKey === 'live' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>คัดลอกอีเมลแล้ว</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>คัดลอกอีเมลทางการ</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {liveStageEmail && (
+            <div className="border border-blue-200 bg-blue-50/40 rounded-lg p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-blue-900">
+                  อีเมลขั้นตอนปัจจุบัน ({effectiveStatusLabel}): ถึง{' '}
+                  {liveStageEmail.recipientName} ({liveStageEmail.recipientEmail})
+                </span>
+                <a
+                  href={liveStageEmail.draft.actionUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-900 rounded hover:bg-blue-800 transition-colors"
+                >
+                  <span>ปุ่มลิงก์เข้าระบบ</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+              <div className="text-xs font-bold text-slate-900">
+                {liveStageEmail.draft.subject}
+              </div>
+              <pre className="text-xs text-slate-700 whitespace-pre-wrap font-sans leading-relaxed bg-white border border-slate-200 rounded p-3 max-h-60 overflow-y-auto">
+                {liveStageEmail.draft.body}
+              </pre>
+            </div>
+          )}
+
+          {notifications.length > 0 && (
+            <div className="space-y-3 pt-1">
+              <div className="text-xs font-semibold text-slate-600">
+                ประวัติอีเมลที่ระบบบันทึกไว้ ({notifications.length} รายการ):
+              </div>
+              {notifications.map((n) => {
+                const nUrl = n.actionUrl || buildRequestDeepLink(n.requestId);
+                return (
+                  <div
+                    key={n.id}
+                    className="border border-slate-200 bg-slate-50/50 rounded-lg p-3 space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-emerald-700">
+                        ส่งถึง: {n.recipientName ? `${n.recipientName} ` : ''}
+                        ({n.recipientEmail || '-'})
+                      </span>
+                      <span className="text-slate-400 tabular-nums">
+                        {new Date(n.sentAt).toLocaleString('th-TH', {
+                          dateStyle: 'short',
+                          timeStyle: 'short',
+                        })}
+                      </span>
+                    </div>
+                    <div className="text-xs font-bold text-slate-900">
+                      {n.subject}
+                    </div>
+                    <pre className="text-xs text-slate-600 whitespace-pre-wrap font-sans leading-relaxed">
+                      {n.body}
+                    </pre>
+                    <div className="pt-1 flex flex-wrap gap-2">
+                      <a
+                        href={nUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-900 rounded hover:bg-blue-800 transition-colors"
+                      >
+                        <span>เปิดระบบเพื่อดำเนินการ</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
                   </div>
-                  <div className="text-xs font-bold text-slate-900">
-                    {n.subject}
-                  </div>
-                  <pre className="text-xs text-slate-600 whitespace-pre-wrap font-sans leading-relaxed">
-                    {n.body}
-                  </pre>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

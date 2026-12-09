@@ -34,6 +34,7 @@ interface ParsedEmployee {
   division: string;
   position: string;
   role: string;
+  email: string;
 }
 
 function parseEmployeesInput(raw: string): ParsedEmployee[] {
@@ -61,6 +62,7 @@ function parseEmployeesInput(raw: string): ParsedEmployee[] {
           division,
           position,
           role: resolveRoleFromPosition(position, item.role, deptLabel),
+          email: String(item.email ?? '').trim(),
         };
       })
       .filter((x: ParsedEmployee) => x.emp_no && x.name_th);
@@ -84,12 +86,13 @@ function parseEmployeesInput(raw: string): ParsedEmployee[] {
         division,
         position,
         role: resolveRoleFromPosition(position, match[6], deptLabel),
+        email: '',
       });
     }
     if (rows.length > 0) return rows;
   }
 
-  // 3. Fallback CSV (emp_no,name_th,department,division,position,role)
+  // 3. Fallback CSV (emp_no,name_th,department,division,position,role,email)
   const lines = trimmed
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -110,6 +113,7 @@ function parseEmployeesInput(raw: string): ParsedEmployee[] {
         division,
         position,
         role: resolveRoleFromPosition(position, cols[5], deptLabel),
+        email: cols[6] || '',
       });
     }
   }
@@ -137,6 +141,7 @@ export const EmployeesView: React.FC = () => {
     division: '',
     position: '',
     role: 'employee',
+    email: '',
   });
 
   const canManage = canAccessEmployeeDatabaseMenu(dbUser);
@@ -180,7 +185,8 @@ export const EmployeesView: React.FC = () => {
           e.nameTh.toLowerCase().includes(q) ||
           e.department.toLowerCase().includes(q) ||
           e.division.toLowerCase().includes(q) ||
-          e.position.toLowerCase().includes(q)
+          e.position.toLowerCase().includes(q) ||
+          String(e.email || '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -232,6 +238,7 @@ export const EmployeesView: React.FC = () => {
           division: item.division,
           position: item.position,
           role: item.role,
+          email: item.email || undefined,
         }))
       );
       setNotice(
@@ -261,6 +268,7 @@ export const EmployeesView: React.FC = () => {
           division: singleForm.division,
           position: singleForm.position,
           role: singleForm.role,
+          email: singleForm.email || undefined,
         },
       ]);
       setNotice(`บันทึกพนักงาน ${singleForm.emp_no} ลง Firebase เรียบร้อยแล้ว`);
@@ -271,6 +279,7 @@ export const EmployeesView: React.FC = () => {
         division: '',
         position: '',
         role: 'employee',
+        email: '',
       });
       setShowSingleAdd(false);
       await loadEmployees();
@@ -299,6 +308,7 @@ export const EmployeesView: React.FC = () => {
       division: e.division,
       position: e.position,
       role: e.role,
+      email: e.email || null,
     }));
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json;charset=utf-8',
@@ -598,6 +608,15 @@ export const EmployeesView: React.FC = () => {
               <option value="dept_head">dept_head</option>
               <option value="admin">admin</option>
             </select>
+            <input
+              type="email"
+              value={singleForm.email}
+              onChange={(e) =>
+                setSingleForm({ ...singleForm, email: e.target.value })
+              }
+              placeholder="อีเมลองค์กร (เช่น name@suminoaapico.com)"
+              className="border border-slate-300 rounded-lg px-3 py-2 text-xs sm:col-span-2 lg:col-span-3"
+            />
           </div>
           <div className="flex justify-end gap-2">
             <button
@@ -688,6 +707,11 @@ export const EmployeesView: React.FC = () => {
                       {emp.position || '-'} · {emp.department || '-'}
                       {emp.division ? ` (${emp.division})` : ''}
                     </div>
+                    {emp.email && (
+                      <div className="text-[11px] font-mono text-blue-900 truncate">
+                        {emp.email}
+                      </div>
+                    )}
                   </div>
                   {canManage && (
                     <button
@@ -705,7 +729,7 @@ export const EmployeesView: React.FC = () => {
 
             {/* Desktop Table */}
             <div className="hidden md:block overflow-x-auto border-t border-slate-200">
-              <table className="w-full min-w-[740px] text-left border-collapse text-sm">
+              <table className="w-full min-w-[820px] text-left border-collapse text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 bg-slate-50/70">
                     <th className="py-2.5 px-3">รหัสพนักงาน</th>
@@ -713,6 +737,7 @@ export const EmployeesView: React.FC = () => {
                     <th className="py-2.5 px-3">Department</th>
                     <th className="py-2.5 px-3">Division</th>
                     <th className="py-2.5 px-3">Position</th>
+                    <th className="py-2.5 px-3">อีเมลองค์กร</th>
                     <th className="py-2.5 px-3">Role</th>
                     {canManage && <th className="py-2.5 px-3 text-right">ลบ</th>}
                   </tr>
@@ -734,6 +759,9 @@ export const EmployeesView: React.FC = () => {
                       </td>
                       <td className="py-2.5 px-3 text-slate-700">
                         {emp.position || '-'}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-xs text-blue-900">
+                        {emp.email || '-'}
                       </td>
                       <td className="py-2.5 px-3 text-xs font-medium text-slate-700 whitespace-nowrap">
                         {ROLE_LABELS[emp.role as UserRole] || emp.role}

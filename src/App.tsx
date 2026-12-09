@@ -9,7 +9,6 @@ import {
   LayoutDashboard,
   FilePlus2,
   ClipboardCheck,
-  Bell,
   UserCog,
   LogOut,
   Menu,
@@ -23,7 +22,6 @@ import { DashboardView } from './components/DashboardView';
 import { NewRequestView } from './components/NewRequestView';
 import { ApprovalQueueView } from './components/ApprovalQueueView';
 import { RequestDetailModal } from './components/RequestDetailModal';
-import { NotificationsView } from './components/NotificationsView';
 import { ProfileSettingsView } from './components/ProfileSettingsView';
 import { EmployeesView } from './components/EmployeesView';
 import { NotificationBell } from './components/NotificationBell';
@@ -40,6 +38,7 @@ import {
 } from './lib/firestore-db';
 import {
   canAccessEmployeeDatabaseMenu,
+  canSupervisorActAsDeptHead,
   isHrApproverUser,
   isItOfficerUser,
 } from './lib/roles';
@@ -57,7 +56,6 @@ type ActiveTab =
   | 'new_request'
   | 'approvals'
   | 'employees'
-  | 'notifications'
   | 'profile';
 
 const MainShell: React.FC = () => {
@@ -251,7 +249,10 @@ const MainShell: React.FC = () => {
           (req.status === 'approved' && req.formType !== 'F-HR-011')
         );
       }
-      if (dbUser.role === 'dept_head' && req.status === 'pending_dept_head')
+      if (
+        req.status === 'pending_dept_head' &&
+        canSupervisorActAsDeptHead(dbUser, req.requesterDepartment)
+      )
         return true;
       if (
         (userIsHr || (userIsIt && req.formType === 'F-GA-007')) &&
@@ -328,7 +329,6 @@ const MainShell: React.FC = () => {
     ...(canSeeEmployeesMenu
       ? [{ id: 'employees' as const, label: 'ฐานข้อมูลพนักงาน', icon: Users }]
       : []),
-    { id: 'notifications', label: 'แจ้งเตือน (LINE / อีเมล)', icon: Bell },
     { id: 'profile', label: 'ข้อมูลส่วนตัวและสิทธิ์', icon: UserCog },
   ];
 
@@ -575,10 +575,6 @@ const MainShell: React.FC = () => {
             />
           ) : activeTab === 'employees' && canSeeEmployeesMenu ? (
             <EmployeesView />
-          ) : activeTab === 'notifications' ? (
-            <NotificationsView
-              onSelectRequest={(id) => setSelectedRequestId(id)}
-            />
           ) : (
             <ProfileSettingsView />
           )}
@@ -590,7 +586,7 @@ const MainShell: React.FC = () => {
         aria-label="แถบเมนูมือถือ"
         className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,23,42,0.08)] no-print"
       >
-        <div className="grid grid-cols-5 items-end max-w-lg mx-auto px-1 pt-1.5 pb-1.5">
+        <div className="grid grid-cols-4 items-end max-w-lg mx-auto px-1 pt-1.5 pb-1.5">
           <button
             type="button"
             onClick={() => handleNavigate('dashboard')}
@@ -647,19 +643,6 @@ const MainShell: React.FC = () => {
             >
               ยื่นคำร้อง
             </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleNavigate('notifications')}
-            className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg active:scale-95 transition-all ${
-              activeTab === 'notifications' && !selectedRequestId
-                ? 'text-blue-900 font-bold'
-                : 'text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <Bell className="w-5 h-5" />
-            <span className="text-[11px] leading-tight">แจ้งเตือน</span>
           </button>
 
           <button

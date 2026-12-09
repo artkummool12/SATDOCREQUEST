@@ -30,6 +30,10 @@
           "type": "string",
           "enum": ["employee", "dept_head", "hr", "manager", "admin"]
         },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
         "lineUserId": {
           "type": "string",
           "maxLength": 64
@@ -226,7 +230,7 @@
     },
     "EmailNotification": {
       "title": "EmailNotification",
-      "description": "Email notification record generated upon final approval or rejection",
+      "description": "Formal corporate email notification record generated across workflow approval steps",
       "type": "object",
       "properties": {
         "requestId": { "type": "string", "maxLength": 128 },
@@ -234,6 +238,9 @@
         "requesterUid": { "type": "string", "maxLength": 128 },
         "requesterDepartment": { "type": "string", "maxLength": 120 },
         "recipientEmail": { "type": "string", "maxLength": 200 },
+        "recipientName": { "type": "string", "maxLength": 200 },
+        "actionUrl": { "type": "string", "maxLength": 300 },
+        "stage": { "type": "string", "maxLength": 40 },
         "subject": { "type": "string", "maxLength": 300 },
         "body": { "type": "string", "maxLength": 5000 },
         "status": { "type": "string", "enum": ["sent", "pending"] },

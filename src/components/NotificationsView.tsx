@@ -18,12 +18,14 @@ import {
   APP_PUBLIC_URL,
   DEFAULT_LINE_GROUP_ID,
   buildDocFlowLineFlexPayload,
+  buildRequestDeepLink,
   fetchLineBridgeStatus,
   formatThaiDateTimeShort,
   getDocumentColorTheme,
   getStatusColorTheme,
   type LineFlexEventType,
 } from '../lib/line-flex';
+import { buildFormalEmailOutput } from '../lib/email-templates';
 import {
   FORM_CATALOG,
   FORM_MAP,
@@ -265,6 +267,34 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       window.setTimeout(() => setCopiedId(null), 2000);
     } catch {
       // ignore clipboard errors
+    }
+  };
+
+  const handleCopyFormalEmail = async (
+    id: string,
+    plainText: string,
+    htmlText: string
+  ) => {
+    try {
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard.write) {
+        const item = new ClipboardItem({
+          'text/plain': new Blob([plainText], { type: 'text/plain' }),
+          'text/html': new Blob([htmlText], { type: 'text/html' }),
+        });
+        await navigator.clipboard.write([item]);
+      } else {
+        await navigator.clipboard.writeText(plainText);
+      }
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      try {
+        await navigator.clipboard.writeText(plainText);
+        setCopiedId(id);
+        window.setTimeout(() => setCopiedId(null), 2000);
+      } catch {
+        // ignore clipboard errors
+      }
     }
   };
 
@@ -677,40 +707,121 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         </div>
       ) : (
         <div className="space-y-3">
-          {emailItems.map((n) => (
-            <div
-              key={n.id}
-              className="border border-slate-200 bg-white rounded-lg p-5 space-y-2"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  <span className="font-semibold text-slate-900">
-                    ถึง: {n.recipientEmail}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-slate-500 tabular-nums">
-                    {new Date(n.sentAt).toLocaleString('th-TH', {
-                      dateStyle: 'medium',
-                      timeStyle: 'short',
-                    })}
-                  </span>
+          {emailItems.map((n) => {
+            const actionUrl = n.actionUrl || buildRequestDeepLink(n.requestId);
+            const cleanMailRecipients = String(n.recipientEmail || '')
+              .split(',')
+              .map((e) => e.trim())
+              .filter((e) => e && !e.endsWith('@suminoaapico.local'))
+              .join(',');
+            const mailParams = new URLSearchParams();
+            mailParams.set('subject', n.subject);
+            mailParams.set('body', n.body);
+            const mailtoHref = `mailto:${cleanMailRecipients}?${mailParams
+              .toString()
+              .replace(/\+/g, '%20')}`;
+            const formalHtml = buildFormalEmailOutput({
+              requestId: n.requestId,
+              docNumber: n.docNumber || '-',
+              formType: 'F-HR-011',
+              requesterName: n.recipientName || 'พนักงาน',
+              requesterDepartment: n.requesterDepartment || '-',
+              deliveryMethod: 'pdf',
+              stage:
+                (n.stage as
+                  | 'pending_dept_head'
+                  | 'pending_hr'
+                  | 'pending_manager'
+                  | 'approved'
+                  | 'rejected') || 'pending_dept_head',
+              recipientName: n.recipientName || '',
+              recipientEmail: n.recipientEmail || '',
+              createdAt: n.sentAt,
+            }).htmlBody;
+            const copyKey = `email_${n.id}`;
+
+            return (
+              <div
+                key={n.id}
+                className="border border-slate-200 bg-white rounded-lg p-5 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span className="font-semibold text-slate-900">
+                      ถึง: {n.recipientName ? `${n.recipientName} ` : ''}
+                      <span className="font-mono text-blue-900">
+                        {n.recipientEmail || '-'}
+                      </span>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-slate-500 tabular-nums">
+                      {new Date(n.sentAt).toLocaleString('th-TH', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short',
+                      })}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onSelectRequest(n.requestId)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-900 rounded-md hover:bg-blue-800 transition-colors"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>เปิดระบบเพื่อดำเนินการ</span>
+                    </button>
+                    <a
+                      href={actionUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-900 border border-blue-200 bg-blue-50/70 rounded-md hover:bg-blue-100 transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>ลิงก์ระบบ</span>
+                    </a>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onSelectRequest(n.requestId)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-900 border border-blue-200 bg-blue-50/70 rounded-md hover:bg-blue-100 transition-colors"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>เปิดดูเอกสาร</span>
-                </button>
+
+                <div className="text-sm font-bold text-slate-900">
+                  {n.subject}
+                </div>
+
+                <pre className="text-xs text-slate-700 whitespace-pre-wrap font-sans leading-relaxed bg-slate-50 border border-slate-200 rounded-lg p-3.5">
+                  {n.body}
+                </pre>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <a
+                    href={mailtoHref}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded-md hover:bg-emerald-800 transition-colors"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    <span>ส่งผ่านแอปอีเมล (Outlook / Mail)</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopyFormalEmail(copyKey, `${n.subject}\n\n${n.body}`, formalHtml)
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 bg-white rounded-md hover:bg-slate-50 transition-colors"
+                  >
+                    {copiedId === copyKey ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>คัดลอกข้อความอีเมลแล้ว</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>คัดลอกข้อความอีเมลทางการ</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
-              <div className="text-sm font-bold text-slate-900">{n.subject}</div>
-              <pre className="text-xs text-slate-600 whitespace-pre-wrap font-sans leading-relaxed bg-slate-50 border border-slate-100 rounded p-3">
-                {n.body}
-              </pre>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

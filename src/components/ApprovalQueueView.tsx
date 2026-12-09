@@ -8,7 +8,11 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { isHrApproverUser, isItOfficerUser } from '../lib/roles';
+import {
+  canSupervisorActAsDeptHead,
+  isHrApproverUser,
+  isItOfficerUser,
+} from '../lib/roles';
 import {
   FORM_MAP,
   ROLE_LABELS,
@@ -58,7 +62,10 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
           (req.status === 'approved' && req.formType !== 'F-HR-011')
         );
       }
-      if (dbUser.role === 'dept_head' && req.status === 'pending_dept_head') {
+      if (
+        req.status === 'pending_dept_head' &&
+        canSupervisorActAsDeptHead(dbUser, req.requesterDepartment)
+      ) {
         return true;
       }
       if (

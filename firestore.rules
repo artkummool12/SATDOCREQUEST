@@ -83,6 +83,7 @@ service cloud.firestore {
           'division',
           'position',
           'role',
+          'email',
           'lineUserId',
           'lineDisplayName',
           'linePictureUrl',
@@ -95,6 +96,7 @@ service cloud.firestore {
         && data.division is string && data.division.size() <= 120
         && data.position is string && data.position.size() <= 120
         && isValidRole(data.role)
+        && isValidOptionalStr(data, 'email', 200)
         && isValidOptionalStr(data, 'lineUserId', 64)
         && isValidOptionalStr(data, 'lineDisplayName', 120)
         && isValidOptionalStr(data, 'linePictureUrl', 500)
@@ -245,12 +247,28 @@ service cloud.firestore {
 
     function isValidNotification(data) {
       return data.keys().hasAll(['requestId', 'subject', 'body', 'status', 'sentAt'])
-        && data.keys().hasOnly(['requestId', 'docNumber', 'requesterUid', 'requesterDepartment', 'recipientEmail', 'subject', 'body', 'status', 'sentAt'])
+        && data.keys().hasOnly([
+          'requestId',
+          'docNumber',
+          'requesterUid',
+          'requesterDepartment',
+          'recipientEmail',
+          'recipientName',
+          'actionUrl',
+          'stage',
+          'subject',
+          'body',
+          'status',
+          'sentAt'
+        ])
         && data.requestId is string && data.requestId.size() <= 128
-        && (!('docNumber' in data) || data.docNumber == null || (data.docNumber is string && data.docNumber.size() <= 40))
-        && (!('requesterUid' in data) || data.requesterUid == null || (data.requesterUid is string && data.requesterUid.size() <= 128))
-        && (!('requesterDepartment' in data) || data.requesterDepartment == null || (data.requesterDepartment is string && data.requesterDepartment.size() <= 120))
-        && (!('recipientEmail' in data) || data.recipientEmail == null || (data.recipientEmail is string && data.recipientEmail.size() <= 200))
+        && isValidOptionalStr(data, 'docNumber', 40)
+        && isValidOptionalStr(data, 'requesterUid', 128)
+        && isValidOptionalStr(data, 'requesterDepartment', 120)
+        && isValidOptionalStr(data, 'recipientEmail', 200)
+        && isValidOptionalStr(data, 'recipientName', 200)
+        && isValidOptionalStr(data, 'actionUrl', 300)
+        && isValidOptionalStr(data, 'stage', 40)
         && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 300
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 5000
         && data.status in ['sent', 'pending']
