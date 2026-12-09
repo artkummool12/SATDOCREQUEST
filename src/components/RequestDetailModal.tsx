@@ -280,7 +280,7 @@ export const RequestDetailModal: React.FC<RequestDetailModalProps> = ({
         recipientLabel: recipientNames,
         recipientNames,
         toUserIds: targetUserIds,
-        sendToDefaultTargetAlso: targetUserIds.length === 0,
+        sendToDefaultTargetAlso: true,
         actorName: dbUser.name,
       });
       setLineDispatchBanner(

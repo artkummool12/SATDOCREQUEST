@@ -16,6 +16,7 @@ import {
 } from '../lib/firestore-db';
 import {
   APP_PUBLIC_URL,
+  DEFAULT_LINE_GROUP_ID,
   buildDocFlowLineFlexPayload,
   fetchLineBridgeStatus,
   formatThaiDateTimeShort,
@@ -197,6 +198,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [lineConfigured, setLineConfigured] = useState<boolean | null>(null);
   const [lineMode, setLineMode] = useState<string>('checking');
+  const [lineGroupId, setLineGroupId] = useState<string>(DEFAULT_LINE_GROUP_ID);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [previewForm, setPreviewForm] = useState<FormCode>('F-GA-007');
   const [previewEvent, setPreviewEvent] = useState<LineFlexEventType>('submitted');
@@ -214,6 +216,9 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       setLineItems(lines);
       setLineConfigured(bridge.configured);
       setLineMode(bridge.mode);
+      if (bridge.defaultGroupId) {
+        setLineGroupId(bridge.defaultGroupId);
+      }
     } catch (err) {
       console.error(err);
     } finally {
@@ -491,9 +496,15 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                     {lineConfigured === null
                       ? 'กำลังตรวจสอบ...'
                       : lineConfigured
-                      ? `พร้อมส่ง (${lineMode})`
+                      ? `พร้อมส่งเข้ากลุ่ม (${lineMode})`
                       : 'ยังไม่ได้ตั้งค่า Token บนเซิร์ฟเวอร์'}
                   </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-slate-600 pt-1">
+                  <span>ปลายทาง LINE Group:</span>
+                  <code className="font-mono text-[11px] bg-white px-1.5 py-0.5 rounded border border-slate-200 text-blue-900">
+                    {lineGroupId}
+                  </code>
                 </div>
                 {!lineConfigured && lineConfigured !== null && (
                   <p className="text-slate-600 leading-relaxed">

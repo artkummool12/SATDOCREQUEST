@@ -11,6 +11,8 @@ export const APP_PUBLIC_URL =
     ? `${window.location.origin}/`
     : 'https://sat-docummentrequest.netlify.app/';
 
+export const DEFAULT_LINE_GROUP_ID = 'Ce8c68bd4b75de7ae6d7bec66bc64c541';
+
 export function buildRequestDeepLink(
   requestId?: string,
   lineAction?: 'approve' | 'reject'
@@ -619,7 +621,7 @@ export async function dispatchLineFlexToServer(
         altText: flexPayload.altText,
         contents: flexPayload.contents,
         toUserIds: options?.toUserIds || [],
-        sendToDefaultTargetAlso: options?.sendToDefaultTargetAlso ?? false,
+        sendToDefaultTargetAlso: options?.sendToDefaultTargetAlso ?? true,
       }),
     });
 
@@ -661,19 +663,35 @@ export async function fetchLineBridgeStatus(): Promise<{
   configured: boolean;
   loginConfigured: boolean;
   mode: string;
+  defaultGroupId?: string;
+  groupTargets?: string[];
 }> {
   try {
     const res = await fetch('/api/line/status');
     if (!res.ok) {
-      return { configured: false, loginConfigured: false, mode: 'unavailable' };
+      return {
+        configured: false,
+        loginConfigured: false,
+        mode: 'unavailable',
+        defaultGroupId: DEFAULT_LINE_GROUP_ID,
+      };
     }
     const data = await res.json();
     return {
       configured: Boolean(data?.configured),
       loginConfigured: Boolean(data?.loginConfigured),
       mode: String(data?.mode || 'unconfigured'),
+      defaultGroupId: String(data?.defaultGroupId || DEFAULT_LINE_GROUP_ID),
+      groupTargets: Array.isArray(data?.groupTargets)
+        ? data.groupTargets.map((x: unknown) => String(x))
+        : [DEFAULT_LINE_GROUP_ID],
     };
   } catch {
-    return { configured: false, loginConfigured: false, mode: 'unavailable' };
+    return {
+      configured: false,
+      loginConfigured: false,
+      mode: 'unavailable',
+      defaultGroupId: DEFAULT_LINE_GROUP_ID,
+    };
   }
 }

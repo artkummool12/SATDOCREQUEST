@@ -291,8 +291,29 @@ service cloud.firestore {
         && data.sentAt is string && data.sentAt.size() <= 64;
     }
 
+    function isValidLineSettings(data) {
+      return data.keys().hasAll(['defaultGroupId', 'groupIds', 'notifyGroupOnEvents', 'updatedAt'])
+        && data.keys().hasOnly(['defaultGroupId', 'groupIds', 'notifyGroupOnEvents', 'updatedAt'])
+        && data.defaultGroupId is string && data.defaultGroupId.size() <= 64
+        && data.groupIds is list && data.groupIds.size() <= 10
+        && (data.groupIds.size() == 0 || (data.groupIds[0] is string && data.groupIds[0].size() <= 64))
+        && data.notifyGroupOnEvents is bool
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
     match /test/connection {
       allow get: if true;
+      allow create, update: if incoming().keys().hasAll(['ok', 'updatedAt'])
+        && incoming().keys().hasOnly(['ok', 'updatedAt'])
+        && incoming().ok is bool
+        && incoming().updatedAt is string && incoming().updatedAt.size() <= 64;
+    }
+
+    match /app_settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow create, update: if isValidId(settingId)
+        && settingId == 'line'
+        && isValidLineSettings(incoming());
     }
 
     match /employees/{empNo} {

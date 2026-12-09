@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import {
   buildLineAuthUrlResponse,
   dispatchLineFlexMessages,
+  getLineStatusSummary,
   processLineOAuthCallback,
   processLineWebhookEvent,
 } from './lib/line-server.ts';
@@ -28,24 +29,9 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, backend: 'firebase-firestore' });
 });
 
-app.get('/api/line/status', (_req, res) => {
-  const token = (process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
-  const targetRaw = (process.env.LINE_TARGET_ID || '').trim();
-  const loginConfigured = Boolean(
-    (process.env.LINE_LOGIN_CHANNEL_ID || '').trim() &&
-      (process.env.LINE_LOGIN_CHANNEL_SECRET || '').trim()
-  );
-  const mode = !token
-    ? 'unconfigured'
-    : !targetRaw || targetRaw.toLowerCase() === 'broadcast'
-    ? 'broadcast'
-    : 'push';
-  res.json({
-    ok: true,
-    configured: Boolean(token),
-    loginConfigured,
-    mode,
-  });
+app.get('/api/line/status', async (_req, res) => {
+  const summary = await getLineStatusSummary();
+  res.json(summary);
 });
 
 app.get('/api/line/auth-url', (req, res) => {
@@ -87,7 +73,7 @@ app.post('/api/line/send-flex', async (req, res) => {
           : 'แจ้งเตือนคำร้องเอกสารองค์กร (DocFlow)',
       contents,
       toUserIds: Array.isArray(req.body?.toUserIds) ? req.body.toUserIds : [],
-      sendToDefaultTargetAlso: Boolean(req.body?.sendToDefaultTargetAlso),
+      sendToDefaultTargetAlso: req.body?.sendToDefaultTargetAlso !== false,
     });
     res.status(result.statusCode).json(result.body);
   } catch (err: any) {

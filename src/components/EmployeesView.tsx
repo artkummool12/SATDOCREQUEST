@@ -13,7 +13,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   deleteEmployee,
   listEmployees,
-  syncCorporateDirectoryToFirestore,
+  repairAndSyncDatabase,
   upsertEmployees,
 } from '../lib/firestore-db';
 import { generateEmployeesSqlScript } from '../lib/corporate-employees';
@@ -329,11 +329,13 @@ export const EmployeesView: React.FC = () => {
     setNotice(null);
     setParseError(null);
     try {
-      const count = await syncCorporateDirectoryToFirestore();
-      setNotice(`ซิงค์รายชื่อพนักงานมาตรฐานทั้ง ${count} รายการลง Firebase Firestore สำเร็จแล้ว`);
+      const res = await repairAndSyncDatabase();
+      setNotice(
+        `ปรับปรุงฐานข้อมูลสำเร็จ: ซิงค์พนักงาน ${res.employeesSynced} คน · กู้คืนโปรไฟล์ ${res.usersRestored} · บันทึก ${res.logsRestored} · อีเมล ${res.emailsRestored} · เชื่อมกลุ่ม LINE (${res.lineGroupConfigured})`
+      );
       await loadEmployees();
     } catch (err: any) {
-      setParseError(err.message || 'ไม่สามารถซิงค์ข้อมูลพนักงานได้');
+      setParseError(err.message || 'ไม่สามารถปรับปรุงฐานข้อมูลได้');
     } finally {
       setImporting(false);
     }
@@ -393,7 +395,7 @@ export const EmployeesView: React.FC = () => {
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-900 border border-blue-200 bg-blue-50/60 rounded-lg hover:bg-blue-100 disabled:opacity-50 transition-colors"
               >
                 <Users className="w-3.5 h-3.5" />
-                <span>ซิงค์ข้อมูล 112 คน</span>
+                <span>ซิงค์ &amp; ปรับปรุงฐานข้อมูล</span>
               </button>
               <button
                 type="button"

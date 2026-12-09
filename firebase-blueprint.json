@@ -262,6 +262,18 @@
         "sentAt": { "type": "string", "format": "date-time" }
       },
       "required": ["requestId", "eventTitle", "targetUrl", "deliveryStatus", "sentAt"]
+    },
+    "AppLineSettings": {
+      "title": "AppLineSettings",
+      "description": "LINE Messaging API group and notification configuration",
+      "type": "object",
+      "properties": {
+        "defaultGroupId": { "type": "string", "maxLength": 64 },
+        "groupIds": { "type": "array" },
+        "notifyGroupOnEvents": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["defaultGroupId", "groupIds", "notifyGroupOnEvents", "updatedAt"]
     }
   },
   "firestore": {
@@ -288,6 +300,10 @@
     "/line_notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/LineNotification" },
       "description": "LINE Flex Message notification logs and Flex payloads"
+    },
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppLineSettings" },
+      "description": "Shared LINE notification group settings"
     }
   }
 }

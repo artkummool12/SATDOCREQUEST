@@ -11,6 +11,8 @@ export const APP_PUBLIC_URL = rawPublicUrl.endsWith('/')
   ? rawPublicUrl
   : `${rawPublicUrl}/`;
 
+export const DEFAULT_LINE_GROUP_ID = 'Ce8c68bd4b75de7ae6d7bec66bc64c541';
+
 const FALLBACK_FIREBASE = {
   projectId: 'yielding-toolbox-tn50x',
   firestoreDatabaseId: 'ai-studio-docflowth-784042cf-3a81-42bc-a036-63d4a464cbc1',
@@ -197,16 +199,93 @@ async function fsListCollection(
   collectionId: string
 ): Promise<Array<{ id: string; data: Record<string, any> }>> {
   const { base, apiKey } = getFirestoreBaseUrl();
-  const res = await fetch(
-    `${base}/${collectionId}?pageSize=300&key=${encodeURIComponent(apiKey)}`
-  );
+  const res = await fetch(`${base}:runQuery?key=${encodeURIComponent(apiKey)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId }],
+        limit: 500,
+      },
+    }),
+  });
   if (!res.ok) return [];
-  const json = await res.json().catch(() => ({}));
-  if (!Array.isArray(json.documents)) return [];
-  return json.documents.map((d: any) => ({
-    id: String(d.name || '').split('/').pop() || '',
-    data: fsFieldsToJs(d.fields || {}),
-  }));
+  const rows = await res.json().catch(() => []);
+  if (!Array.isArray(rows)) return [];
+  const out: Array<{ id: string; data: Record<string, any> }> = [];
+  for (const row of rows) {
+    if (row?.document?.fields) {
+      const id = String(row.document.name || '').split('/').pop() || '';
+      out.push({ id, data: fsFieldsToJs(row.document.fields) });
+    }
+  }
+  return out;
+}
+
+export async function resolveDefaultLineTargets(): Promise<{
+  targets: string[];
+  notifyGroupOnEvents: boolean;
+}> {
+  const targetRaw = (process.env.LINE_TARGET_ID || '').trim();
+  const envTargets = targetRaw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s && s.toLowerCase() !== 'broadcast');
+
+  let firestoreTargets: string[] = [];
+  let notifyGroupOnEvents = true;
+  try {
+    const lineSettings = await fsGetDoc('app_settings/line');
+    if (lineSettings?.data) {
+      if (typeof lineSettings.data.notifyGroupOnEvents === 'boolean') {
+        notifyGroupOnEvents = lineSettings.data.notifyGroupOnEvents;
+      }
+      if (typeof lineSettings.data.defaultGroupId === 'string' && lineSettings.data.defaultGroupId.trim()) {
+        firestoreTargets.push(lineSettings.data.defaultGroupId.trim());
+      }
+      if (Array.isArray(lineSettings.data.groupIds)) {
+        for (const gid of lineSettings.data.groupIds) {
+          const clean = String(gid || '').trim();
+          if (clean) firestoreTargets.push(clean);
+        }
+      }
+    }
+  } catch {
+    // ignore settings read errors and fall back to default group ID
+  }
+
+  const targets = Array.from(
+    new Set([
+      ...envTargets,
+      ...firestoreTargets,
+      DEFAULT_LINE_GROUP_ID,
+    ])
+  ).filter(Boolean);
+
+  return { targets, notifyGroupOnEvents };
+}
+
+export async function getLineStatusSummary() {
+  const token = (process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
+  const loginConfigured = Boolean(
+    (process.env.LINE_LOGIN_CHANNEL_ID || '').trim() &&
+      (process.env.LINE_LOGIN_CHANNEL_SECRET || '').trim()
+  );
+  const { targets, notifyGroupOnEvents } = await resolveDefaultLineTargets();
+  const mode = !token
+    ? 'unconfigured'
+    : targets.length > 0 && notifyGroupOnEvents
+    ? 'push'
+    : 'broadcast';
+
+  return {
+    ok: true,
+    configured: Boolean(token),
+    loginConfigured,
+    mode,
+    groupTargets: targets,
+    defaultGroupId: DEFAULT_LINE_GROUP_ID,
+  };
 }
 
 export function resolveLineCallbackRedirectUri(originParam?: string | null): string {
@@ -449,7 +528,6 @@ export async function dispatchLineFlexMessages(params: {
   sendToDefaultTargetAlso?: boolean;
 }) {
   const token = (process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
-  const targetRaw = (process.env.LINE_TARGET_ID || '').trim();
 
   if (!token) {
     return {
@@ -478,21 +556,26 @@ export async function dispatchLineFlexMessages(params: {
         .filter(Boolean)
     )
   );
-  const envTargets = targetRaw
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => s && s.toLowerCase() !== 'broadcast');
+  const { targets: defaultTargets, notifyGroupOnEvents } =
+    await resolveDefaultLineTargets();
+  const includeGroupTargets =
+    notifyGroupOnEvents &&
+    (privateIds.length === 0 || params.sendToDefaultTargetAlso !== false);
 
   const combinedTargets = Array.from(
     new Set([
       ...privateIds,
-      ...(privateIds.length === 0 || params.sendToDefaultTargetAlso ? envTargets : []),
+      ...(includeGroupTargets ? defaultTargets : []),
     ])
   );
 
   if (combinedTargets.length > 0) {
     let sentCount = 0;
+    let groupSentCount = 0;
+    let privateSentCount = 0;
     let lastError = '';
+    const defaultSet = new Set(defaultTargets);
+
     for (const to of combinedTargets) {
       const response = await fetch('https://api.line.me/v2/bot/message/push', {
         method: 'POST',
@@ -504,6 +587,11 @@ export async function dispatchLineFlexMessages(params: {
       });
       if (response.ok) {
         sentCount += 1;
+        if (defaultSet.has(to)) {
+          groupSentCount += 1;
+        } else {
+          privateSentCount += 1;
+        }
       } else {
         lastError = await response.text().catch(() => '');
       }
@@ -522,7 +610,12 @@ export async function dispatchLineFlexMessages(params: {
       };
     }
 
-    const mode = privateIds.length > 0 ? 'private_push' : 'push';
+    const mode =
+      privateSentCount > 0 && groupSentCount > 0
+        ? 'group_and_private_push'
+        : privateSentCount > 0
+        ? 'private_push'
+        : 'push';
     return {
       statusCode: 200,
       body: {
@@ -530,10 +623,14 @@ export async function dispatchLineFlexMessages(params: {
         sent: true,
         configured: true,
         mode,
+        groupSentCount,
+        privateSentCount,
         message:
-          privateIds.length > 0
-            ? `ส่งแจ้งเตือนส่วนตัวเข้า LINE สำเร็จ ${sentCount} รายการ`
-            : `ส่ง LINE Flex Notification ไปยัง ${sentCount} ปลายทางสำเร็จแล้ว`,
+          groupSentCount > 0 && privateSentCount > 0
+            ? `ส่งแจ้งเตือนเข้ากลุ่ม LINE (${groupSentCount}) และส่วนตัว (${privateSentCount}) สำเร็จแล้ว`
+            : groupSentCount > 0
+            ? `ส่ง LINE Flex เข้ากลุ่ม LINE สำเร็จแล้ว (${groupSentCount} กลุ่ม)`
+            : `ส่งแจ้งเตือนส่วนตัวเข้า LINE สำเร็จ ${privateSentCount} รายการ`,
       },
     };
   }
@@ -899,8 +996,26 @@ export async function processLineWebhookEvent(params: {
 
   const events = Array.isArray(parsed.events) ? parsed.events : [];
   for (const event of events) {
+    const sourceType = String(event?.source?.type || '').trim();
+    const groupId = String(event?.source?.groupId || '').trim();
     const userId = String(event?.source?.userId || '').trim();
     const replyToken = String(event?.replyToken || '').trim();
+
+    if (event.type === 'join' && sourceType === 'group' && groupId) {
+      const existing = await fsGetDoc('app_settings/line').catch(() => null);
+      const prevIds = Array.isArray(existing?.data?.groupIds)
+        ? existing.data.groupIds.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+        : [];
+      const nextIds = Array.from(new Set([DEFAULT_LINE_GROUP_ID, ...prevIds, groupId])).slice(0, 10);
+      await fsPatchDoc('app_settings/line', {
+        defaultGroupId: DEFAULT_LINE_GROUP_ID,
+        groupIds: nextIds,
+        notifyGroupOnEvents: true,
+        updatedAt: new Date().toISOString(),
+      }).catch(() => {});
+      continue;
+    }
+
     if (!userId) continue;
 
     // 1. Self-link via chat text message containing Employee Code (e.g. SAT0009)
@@ -1202,56 +1317,54 @@ export async function processLineWebhookEvent(params: {
         }
       }
 
-      if (nextTargets.length > 0) {
-        const nextStatusColors =
+      const nextStatusColors =
+        nextStatus === 'approved'
+          ? { statusColor: '#047857', statusBg: '#D1FAE5', statusTextColor: '#065F46' }
+          : nextStatus === 'pending_manager'
+          ? { statusColor: '#7C3AED', statusBg: '#EDE9FE', statusTextColor: '#5B21B6' }
+          : { statusColor: '#D97706', statusBg: '#FEF3C7', statusTextColor: '#92400E' };
+
+      const nextFlex = buildQuickFlexBubble({
+        formType: String(req.formType || ''),
+        ...nextStatusColors,
+        badgeText:
           nextStatus === 'approved'
-            ? { statusColor: '#047857', statusBg: '#D1FAE5', statusTextColor: '#065F46' }
+            ? 'อนุมัติสมบูรณ์'
             : nextStatus === 'pending_manager'
-            ? { statusColor: '#7C3AED', statusBg: '#EDE9FE', statusTextColor: '#5B21B6' }
-            : { statusColor: '#D97706', statusBg: '#FEF3C7', statusTextColor: '#92400E' };
+            ? 'รอผู้บริหารอนุมัติ'
+            : 'รอ HR / บัญชี',
+        headerTitle:
+          nextStatus === 'approved'
+            ? 'เอกสารได้รับการอนุมัติเรียบร้อยแล้ว'
+            : 'มีเอกสารรอพิจารณาขั้นตอนถัดไป',
+        subtitle: `เลขที่ ${req.docNumber} · ${req.formType}`,
+        statusSummary: nextStatusLabel,
+        rows: [
+          ['ผู้ยื่นคำร้อง', String(req.requesterName || '')],
+          ['แผนก', String(req.requesterDepartment || '')],
+          ['ผู้อนุมัติก่อนหน้า', String(actor.name || '')],
+        ],
+        buttonLabel:
+          nextStatus === 'approved' ? 'ดูรายละเอียดเอกสาร' : 'พิจารณาบนเว็บ',
+        buttonUri: nextStatus === 'approved' ? detailUrl : approveUrl,
+        extraPostback:
+          nextStatus.startsWith('pending_')
+            ? {
+                label: 'อนุมัติผ่าน LINE',
+                data: `action=approve&requestId=${encodeURIComponent(
+                  requestId
+                )}&step=${encodeURIComponent(nextStatus)}`,
+                displayText: `ยืนยันอนุมัติเอกสาร ${req.docNumber}`,
+              }
+            : undefined,
+      });
 
-        const nextFlex = buildQuickFlexBubble({
-          formType: String(req.formType || ''),
-          ...nextStatusColors,
-          badgeText:
-            nextStatus === 'approved'
-              ? 'อนุมัติสมบูรณ์'
-              : nextStatus === 'pending_manager'
-              ? 'รอผู้บริหารอนุมัติ'
-              : 'รอ HR / บัญชี',
-          headerTitle:
-            nextStatus === 'approved'
-              ? 'เอกสารของคุณได้รับการอนุมัติแล้ว'
-              : 'มีเอกสารรอคุณอนุมัติขั้นตอนถัดไป',
-          subtitle: `เลขที่ ${req.docNumber} · ${req.formType}`,
-          statusSummary: nextStatusLabel,
-          rows: [
-            ['ผู้ยื่นคำร้อง', String(req.requesterName || '')],
-            ['แผนก', String(req.requesterDepartment || '')],
-            ['ผู้อนุมัติก่อนหน้า', String(actor.name || '')],
-          ],
-          buttonLabel:
-            nextStatus === 'approved' ? 'ดูรายละเอียดเอกสาร' : 'พิจารณาบนเว็บ',
-          buttonUri: nextStatus === 'approved' ? detailUrl : approveUrl,
-          extraPostback:
-            nextStatus.startsWith('pending_')
-              ? {
-                  label: 'อนุมัติผ่าน LINE',
-                  data: `action=approve&requestId=${encodeURIComponent(
-                    requestId
-                  )}&step=${encodeURIComponent(nextStatus)}`,
-                  displayText: `ยืนยันอนุมัติเอกสาร ${req.docNumber}`,
-                }
-              : undefined,
-        });
-
-        await dispatchLineFlexMessages({
-          altText: nextFlex.altText,
-          contents: nextFlex.contents,
-          toUserIds: nextTargets,
-          sendToDefaultTargetAlso: false,
-        });
-      }
+      await dispatchLineFlexMessages({
+        altText: nextFlex.altText,
+        contents: nextFlex.contents,
+        toUserIds: nextTargets,
+        sendToDefaultTargetAlso: true,
+      });
     }
   }
 

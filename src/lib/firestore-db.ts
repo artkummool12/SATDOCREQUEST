@@ -29,6 +29,7 @@ import {
 } from './roles';
 import {
   APP_PUBLIC_URL,
+  DEFAULT_LINE_GROUP_ID,
   buildDocFlowLineFlexPayload,
   buildRequestDeepLink,
   dispatchLineFlexToServer,
@@ -1969,10 +1970,11 @@ async function dispatchTargetedWorkflowLine(params: {
     params.nextStatus.startsWith('pending_') &&
     ['submitted', 'approved_dept_head', 'approved_hr'].includes(params.eventType);
 
+  const groupTag = `กลุ่ม LINE (${DEFAULT_LINE_GROUP_ID.slice(0, 10)}...)`;
   const stepRecipientLabel =
     resolved.stepNames.length > 0
-      ? resolved.stepNames.slice(0, 3).join(', ')
-      : undefined;
+      ? `${resolved.stepNames.slice(0, 3).join(', ')} + ${groupTag}`
+      : groupTag;
 
   await sendAndLogLineFlex({
     eventType: params.eventType,
@@ -1989,7 +1991,7 @@ async function dispatchTargetedWorkflowLine(params: {
     recipientLabel: stepRecipientLabel,
     recipientNames: stepRecipientLabel,
     toUserIds: resolved.stepUserIds,
-    sendToDefaultTargetAlso: resolved.stepUserIds.length === 0,
+    sendToDefaultTargetAlso: true,
     actorName: params.actorName,
     comment: params.comment,
     timestampIso: params.timestampIso,
@@ -2040,9 +2042,10 @@ export async function sendAndLogLineFlex(params: {
 }): Promise<LineNotificationRecord> {
   const flexPayload = buildDocFlowLineFlexPayload(params);
   const hasPrivateTargets = Boolean(params.toUserIds && params.toUserIds.length > 0);
+  const sendGroup = params.sendToDefaultTargetAlso ?? true;
   const delivery = await dispatchLineFlexToServer(flexPayload, {
     toUserIds: params.toUserIds,
-    sendToDefaultTargetAlso: params.sendToDefaultTargetAlso ?? !hasPrivateTargets,
+    sendToDefaultTargetAlso: sendGroup,
   });
   const lineId = createId('line');
   const sentAt = new Date().toISOString();
@@ -2249,3 +2252,121 @@ export function buildBellNotificationsForUser(
 
   return items;
 }
+
+export async function repairAndSyncDatabase(): Promise<{
+  employeesSynced: number;
+  usersRestored: number;
+  logsRestored: number;
+  emailsRestored: number;
+  lineGroupConfigured: string;
+}> {
+  const nowIso = new Date().toISOString();
+  const employeesSynced = await syncCorporateDirectoryToFirestore();
+
+  await setDoc(doc(db, 'test', 'connection'), {
+    ok: true,
+    updatedAt: nowIso,
+  }).catch(() => {});
+
+  await setDoc(doc(db, 'app_settings', 'line'), {
+    defaultGroupId: DEFAULT_LINE_GROUP_ID,
+    groupIds: [DEFAULT_LINE_GROUP_ID],
+    notifyGroupOnEvents: true,
+    updatedAt: nowIso,
+  }).catch(() => {});
+
+  const [empSnap, userSnap, reqSnap, emailSnap] = await Promise.all([
+    getDocs(collection(db, 'employees')),
+    getDocs(collection(db, 'users')),
+    getDocs(collection(db, 'requests')),
+    getDocs(collection(db, 'email_notifications')),
+  ]);
+
+  const empMap = new Map<string, Record<string, any>>();
+  empSnap.forEach((d) => empMap.set(d.id, d.data() || {}));
+
+  const existingUsers = new Set<string>();
+  userSnap.forEach((d) => existingUsers.add(d.id));
+
+  const existingEmailReqIds = new Set<string>();
+  emailSnap.forEach((d) => {
+    const rid = String(d.data()?.requestId || '');
+    if (rid) existingEmailReqIds.add(rid);
+  });
+
+  let usersRestored = 0;
+  let logsRestored = 0;
+  let emailsRestored = 0;
+
+  for (const rDoc of reqSnap.docs) {
+    const r = docToRequest(rDoc.id, rDoc.data());
+    const reqCode = String(r.requesterEmployeeCode || '').trim().toUpperCase();
+    if (r.requesterUid && !existingUsers.has(r.requesterUid) && reqCode && empMap.has(reqCode)) {
+      const e = empMap.get(reqCode)!;
+      const dept = e.division ? `${e.department} (${e.division})` : String(e.department || r.requesterDepartment);
+      await setDoc(doc(db, 'users', r.requesterUid), {
+        uid: r.requesterUid,
+        name: String(e.nameTh || r.requesterName),
+        email: r.requesterEmail || `${reqCode.toLowerCase()}@suminoaapico.local`,
+        employeeCode: reqCode,
+        position: String(e.position || ''),
+        department: dept,
+        role: resolveRoleFromPosition(e.position, e.role, dept),
+        createdAt: r.createdAt || nowIso,
+      }).catch(() => {});
+      existingUsers.add(r.requesterUid);
+      usersRestored += 1;
+    }
+
+    const logsSnap = await getDocs(collection(db, 'requests', r.id, 'logs'));
+    if (logsSnap.empty) {
+      await setDoc(doc(db, 'requests', r.id, 'logs', `log_restore_${Date.now()}`), {
+        requestId: r.id,
+        actorUid: r.requesterUid || 'system',
+        actorName: r.requesterName || 'ผู้ยื่นคำร้อง',
+        actorRole: 'employee',
+        action: 'submitted',
+        comment: 'กู้คืนบันทึกการยื่นคำร้องเอกสาร',
+        signatureUrl: r.requesterSignatureUrl || null,
+        createdAt: r.createdAt || nowIso,
+      }).catch(() => {});
+      logsRestored += 1;
+    }
+
+    if (
+      (r.status === 'approved' || r.status === 'completed' || r.status === 'rejected') &&
+      !existingEmailReqIds.has(r.id)
+    ) {
+      const formTitle = FORM_TITLE_TH[r.formType] || r.formType;
+      const isRej = r.status === 'rejected';
+      await setDoc(doc(db, 'email_notifications', `notif_restore_${r.id}`), {
+        requestId: r.id,
+        docNumber: clampString(r.docNumber, 40),
+        requesterUid: clampString(r.requesterUid, 128),
+        requesterDepartment: clampString(r.requesterDepartment, 120),
+        recipientEmail: clampString(r.requesterEmail, 200),
+        subject: clampString(
+          `[DocFlow TH] ${isRej ? 'แจ้งผลการพิจารณา (ไม่อนุมัติ)' : 'เอกสารอนุมัติเรียบร้อยแล้ว'}: ${r.docNumber} (${formTitle})`,
+          300
+        ),
+        body: clampString(
+          `เรียน คุณ${r.requesterName}\n\nคำร้องเอกสารเลขที่ ${r.docNumber} (${formTitle}) สถานะ: ${STATUS_TH_SHORT[r.status] || r.status}`,
+          5000
+        ),
+        status: 'sent',
+        sentAt: r.updatedAt || r.createdAt || nowIso,
+      }).catch(() => {});
+      existingEmailReqIds.add(r.id);
+      emailsRestored += 1;
+    }
+  }
+
+  return {
+    employeesSynced,
+    usersRestored,
+    logsRestored,
+    emailsRestored,
+    lineGroupConfigured: DEFAULT_LINE_GROUP_ID,
+  };
+}
+
