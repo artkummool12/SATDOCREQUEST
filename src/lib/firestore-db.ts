@@ -1,0 +1,2232 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  orderBy,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import type { User as FirebaseUser } from 'firebase/auth';
+import {
+  db,
+  handleFirestoreError,
+  OperationType,
+} from './firebase';
+import { CORPORATE_EMPLOYEES } from './corporate-employees';
+import {
+  canUserViewRequest,
+  getUserAccessLevel,
+  isHrApproverUser,
+  isItOfficerUser,
+  resolveRoleFromPosition,
+  samePrimaryDepartment,
+} from './roles';
+import {
+  APP_PUBLIC_URL,
+  buildDocFlowLineFlexPayload,
+  buildRequestDeepLink,
+  dispatchLineFlexToServer,
+  type LineFlexEventType,
+} from './line-flex';
+import type {
+  AppUser,
+  ApprovalLog,
+  BellNotificationItem,
+  DeliveryMethod,
+  DocumentRequest,
+  EmailNotification,
+  EmployeeDirectoryRecord,
+  FormCode,
+  LineNotificationRecord,
+  RequestStatus,
+  UserRole,
+} from '../types/document';
+
+const SIG_CACHE_PREFIX = 'docflow_sig_';
+
+function cacheSignatureLocal(
+  uid: string,
+  sig: string | null | undefined,
+  employeeCode?: string | null
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const keys = [`${SIG_CACHE_PREFIX}${uid}`];
+    const cleanCode = String(employeeCode || '').trim().toUpperCase();
+    if (cleanCode) {
+      keys.push(`${SIG_CACHE_PREFIX}emp:${cleanCode}`);
+    }
+    for (const k of keys) {
+      if (sig) {
+        window.localStorage.setItem(k, sig);
+      } else {
+        window.localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readCachedSignatureLocal(
+  uid: string,
+  employeeCode?: string | null
+): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const direct = window.localStorage.getItem(`${SIG_CACHE_PREFIX}${uid}`);
+    if (direct) return direct;
+    const cleanCode = String(employeeCode || '').trim().toUpperCase();
+    if (cleanCode) {
+      return (
+        window.localStorage.getItem(`${SIG_CACHE_PREFIX}emp:${cleanCode}`) ||
+        null
+      );
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const FORM_TITLE_TH: Record<string, string> = {
+  'F-HR-011': 'ใบไม่ได้สแกนนิ้ว',
+  'F-HR-012': 'ใบขออนุญาตออกนอกบริเวณบริษัท',
+  'F-HR-029': 'แบบขอหนังสือรับรอง',
+  'F-HR-032': 'แบบฟอร์มขออนุมัติค่าพาหนะ / ค่าน้ำมัน',
+  'F-HR-036': 'แบบฟอร์มการขอใช้รถบริษัทฯ',
+  'F-HR-051': 'แบบฟอร์มการเบิกสวัสดิการ กรณีจดทะเบียนสมรส',
+  'F-GA-007': 'ใบร้องขอดำเนินการเกี่ยวข้องกับสารสนเทศ (IT)',
+  'ADV-PCV': 'ใบเบิกเงินทดลอง / ใบสั่งจ่ายเงินสดย่อย',
+};
+
+const STATUS_TH_SHORT: Record<string, string> = {
+  pending_dept_head: 'รอหัวหน้าแผนกอนุมัติ',
+  pending_hr: 'รอฝ่ายบุคคล/บัญชีตรวจสอบ',
+  pending_manager: 'รอผู้บริหารอนุมัติขั้นสุดท้าย',
+  approved: 'อนุมัติแล้ว (รอยืนยันรับเอกสาร)',
+  completed: 'รับเอกสารเรียบร้อยแล้ว',
+  rejected: 'ไม่อนุมัติ / ส่งกลับแก้ไข',
+};
+
+function sanitizeForFirestore<T>(val: T): T {
+  if (val === undefined) {
+    return null as T;
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => sanitizeForFirestore(item)) as T;
+  }
+  if (val && typeof val === 'object' && !(val instanceof Date)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = sanitizeForFirestore(v);
+      }
+    }
+    return out as T;
+  }
+  return val;
+}
+
+function clampString(val: unknown, maxLen: number): string {
+  return String(val ?? '').trim().slice(0, maxLen);
+}
+
+function validateSignatureSize(sig?: string | null): string | null {
+  if (!sig) return null;
+  if (sig.length > 500000) {
+    throw new Error('ขนาดไฟล์ลายเซ็นใหญ่เกิน 500KB กรุณาใช้ไฟล์ที่มีขนาดเล็กลง');
+  }
+  return sig;
+}
+
+function createId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_${Date.now()}_${rand}`;
+}
+
+function generateDocNumber(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  return `DOC-${y}${m}${d}-${rand}`;
+}
+
+let seedPromise: Promise<void> | null = null;
+
+export async function ensureInitialEmployeesSeeded(): Promise<void> {
+  if (!seedPromise) {
+    seedPromise = (async () => {
+      try {
+        const snap = await getDocs(collection(db, 'employees'));
+        const existingIds = new Set(snap.docs.map((d) => d.id));
+        const missing = CORPORATE_EMPLOYEES.filter(
+          (emp) => !existingIds.has(emp.empNo)
+        );
+
+        if (missing.length > 0) {
+          const nowIso = new Date().toISOString();
+          const chunkSize = 20;
+          for (let i = 0; i < missing.length; i += chunkSize) {
+            const chunk = missing.slice(i, i + chunkSize);
+            await Promise.all(
+              chunk.map((emp) => {
+                const deptFull = emp.division
+                  ? `${emp.department} (${emp.division})`
+                  : emp.department;
+                const role = resolveRoleFromPosition(
+                  emp.position,
+                  emp.role,
+                  deptFull
+                );
+                return setDoc(doc(db, 'employees', emp.empNo), {
+                  empNo: emp.empNo,
+                  nameTh: clampString(emp.nameTh, 200),
+                  department: clampString(emp.department, 120),
+                  division: clampString(emp.division, 120),
+                  position: clampString(emp.position, 120),
+                  role,
+                  createdAt: nowIso,
+                });
+              })
+            );
+          }
+        }
+      } catch (error) {
+        seedPromise = null;
+        handleFirestoreError(error, OperationType.WRITE, 'employees');
+      }
+    })();
+  }
+  return seedPromise;
+}
+
+export async function syncCorporateDirectoryToFirestore(): Promise<number> {
+  const res = await upsertEmployees(CORPORATE_EMPLOYEES);
+  seedPromise = Promise.resolve();
+  return res.importedCount;
+}
+
+export interface EmployeeInput {
+  empNo: string;
+  nameTh: string;
+  department?: string;
+  division?: string;
+  position?: string;
+  role?: string;
+}
+
+function docToEmployee(
+  id: string,
+  data: Record<string, any>
+): EmployeeDirectoryRecord {
+  return {
+    id,
+    empNo: String(data.empNo || id),
+    nameTh: String(data.nameTh || ''),
+    department: String(data.department || ''),
+    division: String(data.division || ''),
+    position: String(data.position || ''),
+    role: String(data.role || 'employee'),
+    lineUserId: data.lineUserId ?? null,
+    lineDisplayName: data.lineDisplayName ?? null,
+    linePictureUrl: data.linePictureUrl ?? null,
+    lineLinkedAt: data.lineLinkedAt ?? null,
+    createdAt: String(data.createdAt || ''),
+  };
+}
+
+export async function listEmployees(): Promise<EmployeeDirectoryRecord[]> {
+  await ensureInitialEmployeesSeeded();
+  try {
+    const snap = await getDocs(collection(db, 'employees'));
+    const list: EmployeeDirectoryRecord[] = snap.docs.map((d) =>
+      docToEmployee(d.id, d.data())
+    );
+    return list.sort((a, b) => a.empNo.localeCompare(b.empNo));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'employees');
+  }
+}
+
+export async function findEmployeeByCode(
+  empNo: string
+): Promise<EmployeeDirectoryRecord | null> {
+  await ensureInitialEmployeesSeeded();
+  const code = empNo.trim().toUpperCase().replace(/[^A-Z0-9_:-]/g, '');
+  if (!code) return null;
+
+  try {
+    const ref = doc(db, 'employees', code);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      return docToEmployee(snap.id, snap.data());
+    }
+    return null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `employees/${code}`);
+  }
+}
+
+export async function upsertEmployees(
+  items: EmployeeInput[]
+): Promise<{ importedCount: number; records: EmployeeDirectoryRecord[] }> {
+  const cleaned = items
+    .map((item) => {
+      const empNo = String(item.empNo || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_:-]/g, '')
+        .slice(0, 32);
+      const nameTh = clampString(item.nameTh, 200);
+      const department = clampString(item.department, 120);
+      const division = clampString(item.division, 120);
+      const position = clampString(item.position, 120);
+      const deptFull = division ? `${department} (${division})` : department;
+      const role = resolveRoleFromPosition(position, item.role, deptFull);
+      return {
+        empNo,
+        nameTh,
+        department,
+        division,
+        position,
+        role,
+      };
+    })
+    .filter((item) => item.empNo.length > 0 && item.nameTh.length > 0);
+
+  if (cleaned.length === 0) {
+    return { importedCount: 0, records: [] };
+  }
+
+  try {
+    const existingSnap = await getDocs(collection(db, 'employees'));
+    const existingMap = new Map<string, Record<string, any>>();
+    existingSnap.forEach((d) => {
+      existingMap.set(d.id, d.data() || {});
+    });
+
+    const nowIso = new Date().toISOString();
+    const records: EmployeeDirectoryRecord[] = [];
+
+    for (const row of cleaned) {
+      const prev = existingMap.get(row.empNo);
+      const createdAt =
+        typeof prev?.createdAt === 'string' && prev.createdAt
+          ? prev.createdAt
+          : nowIso;
+      const payload: Record<string, any> = {
+        empNo: row.empNo,
+        nameTh: row.nameTh,
+        department: row.department,
+        division: row.division,
+        position: row.position,
+        role: row.role,
+        createdAt,
+      };
+      if (prev?.lineUserId) payload.lineUserId = prev.lineUserId;
+      if (prev?.lineDisplayName) payload.lineDisplayName = prev.lineDisplayName;
+      if (prev?.linePictureUrl) payload.linePictureUrl = prev.linePictureUrl;
+      if (prev?.lineLinkedAt) payload.lineLinkedAt = prev.lineLinkedAt;
+
+      await setDoc(doc(db, 'employees', row.empNo), payload);
+      records.push(docToEmployee(row.empNo, payload));
+    }
+
+    return { importedCount: records.length, records };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'employees');
+  }
+}
+
+export async function deleteEmployee(empNo: string): Promise<void> {
+  const safeId = empNo.trim().toUpperCase();
+  try {
+    await deleteDoc(doc(db, 'employees', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `employees/${safeId}`);
+  }
+}
+
+function docToAppUser(data: Record<string, any>, fallbackUid: string): AppUser {
+  return {
+    uid: String(data.uid || fallbackUid),
+    name: String(data.name || ''),
+    email: String(data.email || ''),
+    employeeCode: String(data.employeeCode || ''),
+    position: String(data.position || ''),
+    department: String(data.department || ''),
+    role: (data.role as UserRole) || 'employee',
+    signatureUrl: data.signatureUrl ?? null,
+    lineUserId: data.lineUserId ?? null,
+    lineDisplayName: data.lineDisplayName ?? null,
+    linePictureUrl: data.linePictureUrl ?? null,
+    lineLinkedAt: data.lineLinkedAt ?? null,
+    createdAt: String(data.createdAt || ''),
+  };
+}
+
+async function resolveHydratedSignature(
+  uid: string,
+  employeeCode: string | null | undefined,
+  currentSig: string | null | undefined
+): Promise<string | null> {
+  if (currentSig) {
+    cacheSignatureLocal(uid, currentSig, employeeCode);
+    return currentSig;
+  }
+  const cleanCode = String(employeeCode || '').trim().toUpperCase();
+  if (cleanCode) {
+    try {
+      const empSnap = await getDoc(doc(db, 'users', `emp:${cleanCode}`));
+      const empSig = empSnap.exists() ? empSnap.data()?.signatureUrl : null;
+      if (empSig) {
+        cacheSignatureLocal(uid, empSig, cleanCode);
+        return empSig;
+      }
+      // Also check any other user doc carrying the same employeeCode
+      const q = query(
+        collection(db, 'users'),
+        where('employeeCode', '==', cleanCode)
+      );
+      const qSnap = await getDocs(q);
+      for (const d of qSnap.docs) {
+        const s = d.data()?.signatureUrl;
+        if (s) {
+          cacheSignatureLocal(uid, s, cleanCode);
+          return s;
+        }
+      }
+    } catch {
+      // ignore fallback lookup errors
+    }
+  }
+  return readCachedSignatureLocal(uid, cleanCode);
+}
+
+export async function getUserProfile(uid: string): Promise<AppUser | null> {
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return null;
+    const user = docToAppUser(snap.data(), snap.id);
+    const hydratedSig = await resolveHydratedSignature(
+      user.uid,
+      user.employeeCode,
+      user.signatureUrl
+    );
+    if (hydratedSig && !user.signatureUrl) {
+      user.signatureUrl = hydratedSig;
+      void setDoc(
+        doc(db, 'users', user.uid),
+        { ...snap.data(), signatureUrl: hydratedSig },
+        { merge: true }
+      ).catch(() => {});
+    }
+    // Hydrate LINE fields from employee record if user doc lacks them
+    if (!user.lineUserId && user.employeeCode) {
+      try {
+        const emp = await findEmployeeByCode(user.employeeCode);
+        if (emp?.lineUserId) {
+          user.lineUserId = emp.lineUserId;
+          user.lineDisplayName = emp.lineDisplayName ?? null;
+          user.linePictureUrl = emp.linePictureUrl ?? null;
+          user.lineLinkedAt = emp.lineLinkedAt ?? null;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return user;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+  }
+}
+
+export async function loginOrSyncEmployeeUser(
+  emp: EmployeeDirectoryRecord
+): Promise<AppUser> {
+  const normalizedCode = emp.empNo.trim().toUpperCase();
+  const empUid = `emp:${normalizedCode}`;
+  const deptLabel = emp.division
+    ? `${emp.department} (${emp.division})`
+    : emp.department || 'ทั่วไป';
+  const resolvedRole = resolveRoleFromPosition(
+    emp.position,
+    emp.role,
+    deptLabel
+  );
+
+  try {
+    const userRef = doc(db, 'users', empUid);
+    const existingSnap = await getDoc(userRef);
+    const existingData = existingSnap.exists() ? existingSnap.data() : null;
+    const nowIso = new Date().toISOString();
+
+    const recoveredSig = await resolveHydratedSignature(
+      empUid,
+      normalizedCode,
+      existingData?.signatureUrl ?? null
+    );
+
+    const payload: Record<string, any> = {
+      uid: empUid,
+      name: clampString(emp.nameTh, 200),
+      email: clampString(
+        existingData?.email ||
+          `${normalizedCode.toLowerCase()}@suminoaapico.local`,
+        200
+      ),
+      employeeCode: clampString(normalizedCode, 32),
+      position: clampString(emp.position, 120),
+      department: clampString(deptLabel, 120),
+      role: resolvedRole,
+      createdAt: String(existingData?.createdAt || nowIso),
+    };
+    if (recoveredSig) {
+      payload.signatureUrl = recoveredSig;
+    }
+    const lineUserId = existingData?.lineUserId || emp.lineUserId || null;
+    const lineDisplayName =
+      existingData?.lineDisplayName || emp.lineDisplayName || null;
+    const linePictureUrl =
+      existingData?.linePictureUrl || emp.linePictureUrl || null;
+    const lineLinkedAt = existingData?.lineLinkedAt || emp.lineLinkedAt || null;
+
+    if (lineUserId) {
+      payload.lineUserId = lineUserId;
+      payload.lineDisplayName = lineDisplayName;
+      payload.linePictureUrl = linePictureUrl;
+      payload.lineLinkedAt = lineLinkedAt;
+    }
+
+    await setDoc(userRef, payload);
+    return docToAppUser(payload, empUid);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${empUid}`);
+  }
+}
+
+export async function getOrCreateFirebaseUser(
+  fbUser: FirebaseUser
+): Promise<AppUser> {
+  const uid = fbUser.uid;
+  const email = clampString(fbUser.email || '', 200);
+  const displayName = clampString(
+    fbUser.displayName || email.split('@')[0] || 'พนักงาน',
+    200
+  );
+  const isAdminEmail =
+    email.toLowerCase() === 'it.sumino.apico@gmail.com' ||
+    email.toLowerCase() === 'admin.it@suminoaapico.com' ||
+    /^admin(\.|_|-|$)/i.test(email.split('@')[0] || '');
+
+  try {
+    const userRef = doc(db, 'users', uid);
+    const existingSnap = await getDoc(userRef);
+    const nowIso = new Date().toISOString();
+
+    if (existingSnap.exists()) {
+      const current = existingSnap.data();
+      const posRole = resolveRoleFromPosition(
+        current.position,
+        current.role,
+        current.department
+      );
+      const nextRole: UserRole =
+        posRole === 'admin' || isAdminEmail ? 'admin' : posRole;
+      const empCode = clampString(current.employeeCode || '', 32);
+      const recoveredSig = await resolveHydratedSignature(
+        uid,
+        empCode,
+        current.signatureUrl ?? null
+      );
+
+      const payload: Record<string, any> = {
+        uid,
+        name: clampString(current.name || displayName, 200),
+        email,
+        employeeCode: empCode,
+        position: clampString(current.position || 'พนักงาน', 120),
+        department: clampString(
+          current.department || 'ฝ่ายทรัพยากรบุคคลและธุรการ',
+          120
+        ),
+        role:
+          posRole === 'admin' ||
+          posRole === 'dept_head' ||
+          posRole === 'hr' ||
+          isAdminEmail
+            ? nextRole
+            : (current.role as UserRole) || 'employee',
+        createdAt: String(current.createdAt || nowIso),
+      };
+      if (recoveredSig) {
+        payload.signatureUrl = recoveredSig;
+      }
+      if (current.lineUserId) {
+        payload.lineUserId = current.lineUserId;
+        payload.lineDisplayName = current.lineDisplayName ?? null;
+        payload.linePictureUrl = current.linePictureUrl ?? null;
+        payload.lineLinkedAt = current.lineLinkedAt ?? null;
+      }
+
+      await setDoc(userRef, payload);
+      return docToAppUser(payload, uid);
+    }
+
+    const usersSnap = await getDocs(collection(db, 'users'));
+    const isFirstUser = usersSnap.empty;
+    const defaultRole: UserRole =
+      isFirstUser || isAdminEmail ? 'admin' : 'employee';
+    const localSig = readCachedSignatureLocal(uid, null);
+
+    const payload: Record<string, any> = {
+      uid,
+      name: displayName,
+      email,
+      employeeCode: '',
+      position: isFirstUser || isAdminEmail ? 'Administrator' : 'พนักงาน',
+      department: 'ฝ่ายทรัพยากรบุคคลและธุรการ',
+      role: defaultRole,
+      createdAt: nowIso,
+    };
+    if (localSig) {
+      payload.signatureUrl = localSig;
+    }
+
+    await setDoc(userRef, payload);
+    return docToAppUser(payload, uid);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+  }
+}
+
+export async function updateUserProfile(
+  uid: string,
+  data: {
+    name?: string;
+    employeeCode?: string;
+    position?: string;
+    department?: string;
+    signatureUrl?: string | null;
+    role?: UserRole;
+  }
+): Promise<AppUser> {
+  try {
+    const userRef = doc(db, 'users', uid);
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      throw new Error('ไม่พบข้อมูลผู้ใช้งาน');
+    }
+    const existing = snap.data();
+
+    let nextName =
+      typeof data.name === 'string' && data.name.trim()
+        ? clampString(data.name, 200)
+        : String(existing.name || 'พนักงาน');
+    let nextCode =
+      typeof data.employeeCode === 'string'
+        ? data.employeeCode.trim().toUpperCase().slice(0, 32)
+        : String(existing.employeeCode || '');
+    let nextPosition =
+      typeof data.position === 'string'
+        ? clampString(data.position, 120)
+        : String(existing.position || '');
+    let nextDepartment =
+      typeof data.department === 'string' && data.department.trim()
+        ? clampString(data.department, 120)
+        : String(existing.department || '');
+    let nextRole: UserRole = (existing.role as UserRole) || 'employee';
+
+    if (typeof data.employeeCode === 'string' && nextCode) {
+      const emp = await findEmployeeByCode(nextCode);
+      if (emp) {
+        const deptLabel = emp.division
+          ? `${emp.department} (${emp.division})`
+          : emp.department;
+        if (!data.name?.trim()) nextName = clampString(emp.nameTh, 200);
+        if (!data.position?.trim())
+          nextPosition = clampString(emp.position, 120);
+        if (!data.department?.trim())
+          nextDepartment = clampString(deptLabel, 120);
+        if (!data.role) {
+          nextRole = resolveRoleFromPosition(emp.position, emp.role, deptLabel);
+        }
+      }
+    }
+
+    if (data.position || data.department) {
+      const posRole = resolveRoleFromPosition(
+        nextPosition,
+        undefined,
+        nextDepartment
+      );
+      if (posRole === 'admin') {
+        nextRole = 'admin';
+      } else if ((posRole === 'dept_head' || posRole === 'hr') && !data.role) {
+        nextRole = posRole;
+      }
+    }
+
+    if (data.role) {
+      nextRole = data.role;
+    }
+
+    const nextSig =
+      data.signatureUrl !== undefined
+        ? validateSignatureSize(data.signatureUrl)
+        : (existing.signatureUrl ?? null);
+
+    const payload: Record<string, any> = {
+      uid: String(existing.uid || uid),
+      name: nextName,
+      email: clampString(existing.email || '', 200),
+      employeeCode: nextCode,
+      position: nextPosition,
+      department: nextDepartment,
+      role: nextRole,
+      createdAt: String(existing.createdAt || new Date().toISOString()),
+    };
+    if (nextSig) {
+      payload.signatureUrl = nextSig;
+    } else {
+      payload.signatureUrl = null;
+    }
+    if (existing.lineUserId) {
+      payload.lineUserId = existing.lineUserId;
+      payload.lineDisplayName = existing.lineDisplayName ?? null;
+      payload.linePictureUrl = existing.linePictureUrl ?? null;
+      payload.lineLinkedAt = existing.lineLinkedAt ?? null;
+    }
+
+    await setDoc(userRef, payload);
+    cacheSignatureLocal(uid, nextSig, nextCode);
+
+    // Cross-sync signature across all profile docs for the same employeeCode
+    if (data.signatureUrl !== undefined && nextCode) {
+      try {
+        const empUid = `emp:${nextCode}`;
+        if (uid !== empUid) {
+          const empUserRef = doc(db, 'users', empUid);
+          const empUserSnap = await getDoc(empUserRef);
+          if (empUserSnap.exists()) {
+            await setDoc(empUserRef, {
+              ...empUserSnap.data(),
+              signatureUrl: nextSig,
+            });
+          }
+        }
+        const linkedSnap = await getDocs(
+          query(collection(db, 'users'), where('employeeCode', '==', nextCode))
+        );
+        for (const linkedDoc of linkedSnap.docs) {
+          if (linkedDoc.id !== uid) {
+            await setDoc(doc(db, 'users', linkedDoc.id), {
+              ...linkedDoc.data(),
+              signatureUrl: nextSig,
+            });
+          }
+        }
+      } catch {
+        // non-fatal cross-sync warning
+      }
+    }
+
+    return docToAppUser(payload, uid);
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('ขนาดไฟล์')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function saveUserSignature(
+  uid: string,
+  signatureUrl: string | null
+): Promise<AppUser> {
+  return updateUserProfile(uid, { signatureUrl });
+}
+
+export interface LineProfilePayload {
+  lineUserId: string;
+  displayName: string;
+  pictureUrl?: string | null;
+}
+
+export async function findByLineUserId(lineUserId: string): Promise<{
+  employee: EmployeeDirectoryRecord | null;
+  user: AppUser | null;
+}> {
+  const cleanLineId = clampString(lineUserId, 64);
+  if (!cleanLineId) return { employee: null, user: null };
+
+  await ensureInitialEmployeesSeeded();
+
+  let matchedEmployee: EmployeeDirectoryRecord | null = null;
+  let matchedUser: AppUser | null = null;
+
+  try {
+    const empSnap = await getDocs(
+      query(collection(db, 'employees'), where('lineUserId', '==', cleanLineId))
+    );
+    if (!empSnap.empty) {
+      const first = empSnap.docs[0];
+      matchedEmployee = docToEmployee(first.id, first.data());
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const userSnap = await getDocs(
+      query(collection(db, 'users'), where('lineUserId', '==', cleanLineId))
+    );
+    if (!userSnap.empty) {
+      const first = userSnap.docs[0];
+      matchedUser = docToAppUser(first.data(), first.id);
+    }
+  } catch {
+    // ignore
+  }
+
+  if (!matchedEmployee && matchedUser?.employeeCode) {
+    matchedEmployee = await findEmployeeByCode(matchedUser.employeeCode);
+  }
+
+  if (matchedEmployee && !matchedUser) {
+    matchedUser = await getUserProfile(`emp:${matchedEmployee.empNo}`);
+  }
+
+  return { employee: matchedEmployee, user: matchedUser };
+}
+
+export async function linkLineAccountToEmployee(
+  empNo: string,
+  lineProfile: LineProfilePayload,
+  alsoSyncUid?: string | null
+): Promise<{ employee: EmployeeDirectoryRecord; user: AppUser }> {
+  const code = empNo.trim().toUpperCase().replace(/[^A-Z0-9_:-]/g, '');
+  const cleanLineId = clampString(lineProfile.lineUserId, 64);
+  if (!code || !cleanLineId) {
+    throw new Error('ข้อมูลรหัสพนักงานหรือ LINE ID ไม่ครบถ้วน');
+  }
+
+  const emp = await findEmployeeByCode(code);
+  if (!emp) {
+    throw new Error(
+      `ไม่พบรหัสพนักงาน ${code} ในฐานข้อมูล กรุณาตรวจสอบรหัสพนักงานให้ถูกต้อง`
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const lineFields = {
+    lineUserId: cleanLineId,
+    lineDisplayName: clampString(lineProfile.displayName || 'LINE User', 120),
+    linePictureUrl: lineProfile.pictureUrl
+      ? clampString(lineProfile.pictureUrl, 500)
+      : null,
+    lineLinkedAt: nowIso,
+  };
+
+  try {
+    const empRef = doc(db, 'employees', emp.empNo);
+    const empSnap = await getDoc(empRef);
+    const empRaw = empSnap.exists() ? empSnap.data() : {};
+    const updatedEmpPayload = {
+      empNo: emp.empNo,
+      nameTh: clampString(empRaw.nameTh || emp.nameTh, 200),
+      department: clampString(empRaw.department || emp.department, 120),
+      division: clampString(empRaw.division || emp.division, 120),
+      position: clampString(empRaw.position || emp.position, 120),
+      role: String(empRaw.role || emp.role || 'employee'),
+      createdAt: String(empRaw.createdAt || emp.createdAt || nowIso),
+      ...lineFields,
+    };
+    await setDoc(empRef, updatedEmpPayload);
+
+    const updatedEmp = docToEmployee(emp.empNo, updatedEmpPayload);
+
+    const empUid = `emp:${emp.empNo}`;
+    const userRef = doc(db, 'users', empUid);
+    const existingUserSnap = await getDoc(userRef);
+    const existingUserRaw = existingUserSnap.exists()
+      ? existingUserSnap.data()
+      : null;
+    const deptLabel = updatedEmp.division
+      ? `${updatedEmp.department} (${updatedEmp.division})`
+      : updatedEmp.department || 'ทั่วไป';
+    const resolvedRole = resolveRoleFromPosition(
+      updatedEmp.position,
+      updatedEmp.role,
+      deptLabel
+    );
+    const recoveredSig = await resolveHydratedSignature(
+      empUid,
+      emp.empNo,
+      existingUserRaw?.signatureUrl ?? null
+    );
+
+    const empUserPayload: Record<string, any> = {
+      uid: empUid,
+      name: clampString(updatedEmp.nameTh, 200),
+      email: clampString(
+        existingUserRaw?.email ||
+          `${emp.empNo.toLowerCase()}@suminoaapico.local`,
+        200
+      ),
+      employeeCode: emp.empNo,
+      position: clampString(updatedEmp.position, 120),
+      department: clampString(deptLabel, 120),
+      role: resolvedRole,
+      createdAt: String(existingUserRaw?.createdAt || nowIso),
+      ...lineFields,
+    };
+    if (recoveredSig) {
+      empUserPayload.signatureUrl = recoveredSig;
+    }
+
+    await setDoc(userRef, empUserPayload);
+
+    let activeUser = docToAppUser(empUserPayload, empUid);
+
+    if (alsoSyncUid && alsoSyncUid !== empUid) {
+      const altRef = doc(db, 'users', alsoSyncUid);
+      const altSnap = await getDoc(altRef);
+      if (altSnap.exists()) {
+        const altRaw = altSnap.data();
+        const altSig =
+          altRaw.signatureUrl ?? recoveredSig ?? null;
+        const altPayload: Record<string, any> = {
+          uid: String(altRaw.uid || alsoSyncUid),
+          name: clampString(altRaw.name || updatedEmp.nameTh, 200),
+          email: clampString(altRaw.email || '', 200),
+          employeeCode: emp.empNo,
+          position: clampString(updatedEmp.position, 120),
+          department: clampString(deptLabel, 120),
+          role:
+            altRaw.role === 'admin' ? 'admin' : resolvedRole,
+          createdAt: String(altRaw.createdAt || nowIso),
+          ...lineFields,
+        };
+        if (altSig) {
+          altPayload.signatureUrl = altSig;
+        }
+        await setDoc(altRef, altPayload);
+        activeUser = docToAppUser(altPayload, alsoSyncUid);
+      }
+    }
+
+    return { employee: updatedEmp, user: activeUser };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `employees/${code}`);
+  }
+}
+
+export async function unlinkLineAccount(
+  uid: string,
+  employeeCode?: string | null
+): Promise<void> {
+  const clearLine = {
+    lineUserId: null,
+    lineDisplayName: null,
+    linePictureUrl: null,
+    lineLinkedAt: null,
+  };
+  try {
+    const userRef = doc(db, 'users', uid);
+    const snap = await getDoc(userRef);
+    if (snap.exists()) {
+      await setDoc(userRef, { ...snap.data(), ...clearLine });
+    }
+    const code = String(employeeCode || '').trim().toUpperCase();
+    if (code) {
+      const empUid = `emp:${code}`;
+      if (empUid !== uid) {
+        const empUserSnap = await getDoc(doc(db, 'users', empUid));
+        if (empUserSnap.exists()) {
+          await setDoc(doc(db, 'users', empUid), {
+            ...empUserSnap.data(),
+            ...clearLine,
+          });
+        }
+      }
+      const empRef = doc(db, 'employees', code);
+      const empSnap = await getDoc(empRef);
+      if (empSnap.exists()) {
+        await setDoc(empRef, { ...empSnap.data(), ...clearLine });
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function getAllUsers(): Promise<AppUser[]> {
+  try {
+    const q = query(collection(db, 'users'), orderBy('createdAt', 'desc'));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => docToAppUser(d.data(), d.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'users');
+  }
+}
+
+function docToRequest(id: string, data: Record<string, any>): DocumentRequest {
+  return {
+    id,
+    docNumber: String(data.docNumber || ''),
+    formType: data.formType as FormCode,
+    requesterUid: String(data.requesterUid || ''),
+    requesterEmployeeCode: data.requesterEmployeeCode ?? null,
+    requesterName: String(data.requesterName || ''),
+    requesterEmail: String(data.requesterEmail || ''),
+    requesterDepartment: String(data.requesterDepartment || ''),
+    formData: (data.formData as Record<string, any>) || {},
+    deliveryMethod: (data.deliveryMethod as DeliveryMethod) || 'pdf',
+    status: (data.status as RequestStatus) || 'pending_dept_head',
+    requesterSignatureUrl: data.requesterSignatureUrl ?? null,
+    deptHeadUid: data.deptHeadUid ?? null,
+    deptHeadName: data.deptHeadName ?? null,
+    deptHeadSignatureUrl: data.deptHeadSignatureUrl ?? null,
+    deptHeadApprovedAt: data.deptHeadApprovedAt ?? null,
+    hrUid: data.hrUid ?? null,
+    hrName: data.hrName ?? null,
+    hrSignatureUrl: data.hrSignatureUrl ?? null,
+    hrApprovedAt: data.hrApprovedAt ?? null,
+    managerUid: data.managerUid ?? null,
+    managerName: data.managerName ?? null,
+    managerSignatureUrl: data.managerSignatureUrl ?? null,
+    managerApprovedAt: data.managerApprovedAt ?? null,
+    receiptSignatureUrl: data.receiptSignatureUrl ?? null,
+    receivedAt: data.receivedAt ?? null,
+    rejectedBy: data.rejectedBy ?? null,
+    rejectedReason: data.rejectedReason ?? null,
+    rejectedAt: data.rejectedAt ?? null,
+    itComment: data.itComment ?? null,
+    itCommentBy: data.itCommentBy ?? null,
+    itCommentAt: data.itCommentAt ?? null,
+    createdAt: String(data.createdAt || ''),
+    updatedAt: String(data.updatedAt || ''),
+  };
+}
+
+export function subscribeRequestsForUser(
+  user: AppUser,
+  onData: (requests: DocumentRequest[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, 'requests'), orderBy('createdAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const visible = snapshot.docs
+        .map((d) => docToRequest(d.id, d.data()))
+        .filter((req) => canUserViewRequest(user, req));
+      onData(visible);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'requests');
+      } catch (wrapped) {
+        if (onError && wrapped instanceof Error) {
+          onError(wrapped);
+        }
+      }
+    }
+  );
+}
+
+export async function listRequestsForUser(
+  user: AppUser
+): Promise<DocumentRequest[]> {
+  try {
+    const q = query(collection(db, 'requests'), orderBy('createdAt', 'desc'));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => docToRequest(d.id, d.data()))
+      .filter((req) => canUserViewRequest(user, req));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'requests');
+  }
+}
+
+export async function getRequestDetail(
+  id: string,
+  user: AppUser
+): Promise<{
+  request: DocumentRequest;
+  logs: ApprovalLog[];
+  notifications: EmailNotification[];
+} | null> {
+  try {
+    const reqSnap = await getDoc(doc(db, 'requests', id));
+    if (!reqSnap.exists()) {
+      return null;
+    }
+
+    const reqDoc = docToRequest(reqSnap.id, reqSnap.data());
+    if (!canUserViewRequest(user, reqDoc)) {
+      throw new Error('ไม่มีสิทธิ์เข้าถึงเอกสารนี้');
+    }
+
+    const logsQ = query(
+      collection(db, 'requests', id, 'logs'),
+      orderBy('createdAt', 'asc')
+    );
+    const logsSnap = await getDocs(logsQ);
+    const logs: ApprovalLog[] = logsSnap.docs.map((d) => {
+      const l = d.data();
+      return {
+        id: d.id,
+        requestId: String(l.requestId || id),
+        actorUid: String(l.actorUid || ''),
+        actorName: String(l.actorName || ''),
+        actorRole: String(l.actorRole || ''),
+        action: String(l.action || ''),
+        comment: l.comment ?? null,
+        signatureUrl: l.signatureUrl ?? null,
+        createdAt: String(l.createdAt || ''),
+      };
+    });
+
+    const notifQ = query(
+      collection(db, 'email_notifications'),
+      where('requestId', '==', id)
+    );
+    const notifSnap = await getDocs(notifQ);
+    const notifications: EmailNotification[] = notifSnap.docs
+      .map((d) => {
+        const n = d.data();
+        return {
+          id: d.id,
+          requestId: String(n.requestId || id),
+          docNumber: n.docNumber ?? null,
+          requesterUid: n.requesterUid ?? null,
+          requesterDepartment: n.requesterDepartment ?? null,
+          recipientEmail: n.recipientEmail ?? null,
+          subject: String(n.subject || ''),
+          body: String(n.body || ''),
+          status: String(n.status || 'sent'),
+          sentAt: String(n.sentAt || ''),
+        };
+      })
+      .sort((a, b) => b.sentAt.localeCompare(a.sentAt));
+
+    return {
+      request: reqDoc,
+      logs,
+      notifications,
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message === 'ไม่มีสิทธิ์เข้าถึงเอกสารนี้') {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.GET, `requests/${id}`);
+  }
+}
+
+export async function createDocumentRequest(
+  user: AppUser,
+  payload: {
+    formType: FormCode;
+    formData: Record<string, any>;
+    deliveryMethod: DeliveryMethod;
+    signatureUrl: string;
+  }
+): Promise<DocumentRequest> {
+  const sigUrl = validateSignatureSize(payload.signatureUrl);
+  if (!sigUrl) {
+    throw new Error('กรุณาลงลายมือชื่ออิเล็กทรอนิกส์ก่อนส่งคำร้อง');
+  }
+
+  const requestId = createId('req');
+  const docNumber = generateDocNumber();
+  const nowIso = new Date().toISOString();
+
+  const resolvedName =
+    typeof payload.formData.fullName === 'string' &&
+    payload.formData.fullName.trim()
+      ? clampString(payload.formData.fullName, 200)
+      : clampString(user.name, 200);
+  const resolvedDept =
+    typeof payload.formData.department === 'string' &&
+    payload.formData.department.trim()
+      ? clampString(payload.formData.department, 120)
+      : clampString(user.department, 120);
+  const resolvedEmpCode =
+    typeof payload.formData.employeeCode === 'string' &&
+    payload.formData.employeeCode.trim()
+      ? payload.formData.employeeCode.trim().toUpperCase().slice(0, 32)
+      : clampString(user.employeeCode, 32);
+
+  const sanitizedFormData = sanitizeForFirestore({
+    ...payload.formData,
+    employeeCode: resolvedEmpCode,
+  });
+
+  const reqDocData = {
+    docNumber,
+    formType: payload.formType,
+    requesterUid: clampString(user.uid, 128),
+    requesterEmployeeCode: resolvedEmpCode || null,
+    requesterName: resolvedName,
+    requesterEmail: clampString(user.email, 200),
+    requesterDepartment: resolvedDept,
+    formData: sanitizedFormData,
+    deliveryMethod: payload.deliveryMethod || 'pdf',
+    status: 'pending_dept_head' as const,
+    requesterSignatureUrl: sigUrl,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  try {
+    await setDoc(doc(db, 'requests', requestId), reqDocData);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `requests/${requestId}`);
+  }
+
+  const logId = createId('log');
+  const logData = {
+    requestId,
+    actorUid: clampString(user.uid, 128),
+    actorName: clampString(user.name, 200),
+    actorRole: clampString(user.role, 40),
+    action: 'submitted',
+    comment: 'พนักงานยื่นคำร้องเอกสารเข้าสู่ระบบ',
+    signatureUrl: sigUrl,
+    createdAt: nowIso,
+  };
+
+  try {
+    await setDoc(doc(db, 'requests', requestId, 'logs', logId), logData);
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.CREATE,
+      `requests/${requestId}/logs/${logId}`
+    );
+  }
+
+  // Trigger targeted private LINE Flex notification non-blocking
+  const formTitle = FORM_TITLE_TH[payload.formType] || payload.formType;
+  const reqObj = docToRequest(requestId, reqDocData);
+  void dispatchTargetedWorkflowLine({
+    req: reqObj,
+    eventType: 'submitted',
+    nextStatus: 'pending_dept_head',
+    statusLabel: STATUS_TH_SHORT.pending_dept_head,
+    timestampIso: nowIso,
+    extraText: JSON.stringify(sanitizedFormData),
+  });
+
+  return reqObj;
+}
+
+export async function processApprovalAction(
+  id: string,
+  actor: AppUser,
+  payload: {
+    action: 'approve' | 'reject' | 'receive';
+    comment?: string;
+    signatureUrl?: string;
+  }
+): Promise<void> {
+  const reqRef = doc(db, 'requests', id);
+  let current: DocumentRequest;
+  try {
+    const snap = await getDoc(reqRef);
+    if (!snap.exists()) {
+      throw new Error('ไม่พบเอกสารคำร้อง');
+    }
+    current = docToRequest(snap.id, snap.data());
+  } catch (error) {
+    if (error instanceof Error && error.message === 'ไม่พบเอกสารคำร้อง') {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.GET, `requests/${id}`);
+  }
+
+  const nowIso = new Date().toISOString();
+  const formTitle = FORM_TITLE_TH[current.formType] || current.formType;
+  const actorIsHr = isHrApproverUser(actor);
+  const actorIsIt = isItOfficerUser(actor);
+  const actorIsAdmin = actor.role === 'admin';
+  const isItRequest = current.formType === 'F-GA-007';
+  const isFingerScanRequest = current.formType === 'F-HR-011';
+  const canActItStep = isItRequest && actorIsIt;
+  const inActorScope =
+    actorIsAdmin ||
+    actorIsHr ||
+    canActItStep ||
+    canUserViewRequest(actor, current);
+
+  const actorSig = validateSignatureSize(
+    payload.signatureUrl || actor.signatureUrl || null
+  );
+
+  let patch: Record<string, any>;
+  let logAction: string;
+  let logRole: string = actor.role;
+  let logComment: string;
+  let notificationToCreate: Record<string, any> | null = null;
+
+  if (payload.action === 'receive') {
+    if (current.status !== 'approved') {
+      throw new Error('สถานะปัจจุบันของเอกสารไม่สามารถยืนยันรับเอกสารได้');
+    }
+    if (current.requesterUid !== actor.uid && !actorIsAdmin) {
+      throw new Error('เฉพาะผู้ยื่นคำร้องหรือผู้ดูแลระบบเท่านั้นที่ยืนยันรับเอกสารได้');
+    }
+    const receiptSig = validateSignatureSize(
+      payload.signatureUrl ||
+        actor.signatureUrl ||
+        current.requesterSignatureUrl ||
+        null
+    );
+    patch = {
+      status: 'completed',
+      receiptSignatureUrl: receiptSig,
+      receivedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    logAction = 'received';
+    logComment = clampString(
+      payload.comment || 'พนักงานลงนามยืนยันรับเอกสารเรียบร้อยแล้ว',
+      1000
+    );
+  } else if (payload.action === 'reject') {
+    const canReject =
+      actorIsAdmin ||
+      (current.status === 'pending_dept_head' &&
+        actor.role === 'dept_head' &&
+        inActorScope) ||
+      (current.status === 'pending_hr' && (actorIsHr || canActItStep)) ||
+      (current.status === 'pending_manager' &&
+        actor.role === 'manager' &&
+        inActorScope);
+
+    if (!canReject) {
+      throw new Error('บทบาทของคุณไม่มีสิทธิ์ปฏิเสธเอกสารในขั้นตอนนี้');
+    }
+
+    const reason = clampString(
+      payload.comment?.trim() || 'ไม่ผ่านเกณฑ์การพิจารณา',
+      1000
+    );
+    patch = {
+      status: 'rejected',
+      rejectedBy: clampString(actor.name, 200),
+      rejectedReason: reason,
+      rejectedAt: nowIso,
+      updatedAt: nowIso,
+      ...(isItRequest && (actorIsIt || actorIsHr || actorIsAdmin)
+        ? {
+            itComment: reason,
+            itCommentBy: clampString(actor.name, 200),
+            itCommentAt: nowIso,
+          }
+        : {}),
+    };
+    logAction = 'rejected';
+    logComment = reason;
+    notificationToCreate = {
+      requestId: id,
+      docNumber: clampString(current.docNumber, 40),
+      requesterUid: clampString(current.requesterUid, 128),
+      requesterDepartment: clampString(current.requesterDepartment, 120),
+      recipientEmail: clampString(current.requesterEmail, 200),
+      subject: clampString(
+        `[DocFlow TH] แจ้งผลการพิจารณา: ${current.docNumber} (${formTitle}) - ไม่อนุมัติ`,
+        300
+      ),
+      body: clampString(
+        `เรียน คุณ${current.requesterName}\n\nเอกสารเลขที่ ${current.docNumber} (${formTitle}) ไม่ได้รับการอนุมัติจาก ${actor.name}\nเหตุผล: ${reason}\n\nกรุณาตรวจสอบรายละเอียดในระบบคำร้องเอกสาร`,
+        5000
+      ),
+      status: 'sent',
+      sentAt: nowIso,
+    };
+  } else if (current.status === 'pending_dept_head') {
+    if (!(actorIsAdmin || (actor.role === 'dept_head' && inActorScope))) {
+      throw new Error('บทบาทของคุณไม่มีสิทธิ์อนุมัติในขั้นตอนหัวหน้าแผนก');
+    }
+    if (isFingerScanRequest) {
+      patch = {
+        status: 'approved',
+        deptHeadUid: clampString(actor.uid, 128),
+        deptHeadName: clampString(actor.name, 200),
+        deptHeadSignatureUrl: actorSig,
+        deptHeadApprovedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      logRole = 'dept_head';
+      logAction = 'approved_dept_head';
+      logComment = clampString(
+        payload.comment ||
+          'หัวหน้าแผนกอนุมัติขั้นสุดท้ายเรียบร้อยแล้ว (ใบไม่ได้สแกนนิ้ว 2 ขั้นตอน)',
+        1000
+      );
+      notificationToCreate = {
+        requestId: id,
+        docNumber: clampString(current.docNumber, 40),
+        requesterUid: clampString(current.requesterUid, 128),
+        requesterDepartment: clampString(current.requesterDepartment, 120),
+        recipientEmail: clampString(current.requesterEmail, 200),
+        subject: clampString(
+          `[DocFlow TH] อนุมัติเรียบร้อยแล้ว: ${current.docNumber} (${formTitle})`,
+          300
+        ),
+        body: clampString(
+          `เรียน คุณ${current.requesterName}\n\nคำร้องเอกสารเลขที่ ${current.docNumber} (${formTitle}) ได้รับการอนุมัติจากหัวหน้าแผนก (${actor.name}) ครบทั้ง 2 ขั้นตอนเรียบร้อยแล้ว (พนักงานผู้ร้องขอ -> หัวหน้าแผนก)`,
+          5000
+        ),
+        status: 'sent',
+        sentAt: nowIso,
+      };
+    } else {
+      patch = {
+        status: 'pending_hr',
+        deptHeadUid: clampString(actor.uid, 128),
+        deptHeadName: clampString(actor.name, 200),
+        deptHeadSignatureUrl: actorSig,
+        deptHeadApprovedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      logRole = 'dept_head';
+      logAction = 'approved_dept_head';
+      logComment = clampString(
+        payload.comment ||
+          (isItRequest
+            ? 'หัวหน้าแผนกอนุมัติคำร้อง ส่งต่อฝ่ายบุคคล / เจ้าหน้าที่ IT (SAT0417)'
+            : 'หัวหน้าแผนกอนุมัติคำร้อง ส่งต่อฝ่ายบุคคล/บัญชี'),
+        1000
+      );
+    }
+  } else if (current.status === 'pending_hr') {
+    if (!(actorIsAdmin || actorIsHr || canActItStep)) {
+      throw new Error(
+        isItRequest
+          ? 'เฉพาะฝ่ายบุคคล / เจ้าหน้าที่ IT (SAT0417) เท่านั้นที่อนุมัติในขั้นตอนนี้ได้'
+          : 'บทบาทของคุณไม่มีสิทธิ์อนุมัติในขั้นตอนฝ่ายบุคคล/บัญชี'
+      );
+    }
+
+    if (isItRequest) {
+      const trimmedComment = payload.comment?.trim();
+      patch = {
+        status: 'approved',
+        hrUid: clampString(actor.uid, 128),
+        hrName: clampString(actor.name, 200),
+        hrSignatureUrl: actorSig,
+        hrApprovedAt: nowIso,
+        updatedAt: nowIso,
+        ...(trimmedComment
+          ? {
+              itComment: clampString(trimmedComment, 1000),
+              itCommentBy: clampString(actor.name, 200),
+              itCommentAt: nowIso,
+            }
+          : {}),
+      };
+      logRole =
+        actorIsIt && !actorIsHr
+          ? 'เจ้าหน้าที่ IT (SAT0417)'
+          : actorIsAdmin
+          ? 'admin'
+          : 'hr';
+      logAction = 'approved_hr';
+      logComment = clampString(
+        trimmedComment ||
+          'ฝ่ายบุคคล / เจ้าหน้าที่ IT (SAT0417) อนุมัติขั้นสุดท้ายเรียบร้อยแล้ว',
+        1000
+      );
+      notificationToCreate = {
+        requestId: id,
+        docNumber: clampString(current.docNumber, 40),
+        requesterUid: clampString(current.requesterUid, 128),
+        requesterDepartment: clampString(current.requesterDepartment, 120),
+        recipientEmail: clampString(current.requesterEmail, 200),
+        subject: clampString(
+          `[DocFlow TH] เอกสารสารสนเทศอนุมัติเรียบร้อยแล้ว: ${current.docNumber} (${formTitle})`,
+          300
+        ),
+        body: clampString(
+          `เรียน คุณ${current.requesterName}\n\nคำร้องเอกสารสารสนเทศเลขที่ ${current.docNumber} (${formTitle}) ได้รับการอนุมัติครบทั้ง 3 ขั้นตอนแล้ว (พนักงาน -> หัวหน้าแผนก -> ฝ่ายบุคคล / เจ้าหน้าที่ IT SAT0417)\nช่องทางการรับเอกสารที่เลือก: ${
+            current.deliveryMethod === 'hardcopy'
+              ? 'เอกสารตัวจริง (Hardcopy)'
+              : current.deliveryMethod === 'letter'
+              ? 'จดหมาย / ไปรษณีย์ภายใน'
+              : 'ไฟล์ PDF'
+          }\n\nกรุณาเข้าสู่ระบบเพื่อตรวจสอบหรือยืนยันการรับเอกสาร`,
+          5000
+        ),
+        status: 'sent',
+        sentAt: nowIso,
+      };
+    } else {
+      patch = {
+        status: 'pending_manager',
+        hrUid: clampString(actor.uid, 128),
+        hrName: clampString(actor.name, 200),
+        hrSignatureUrl: actorSig,
+        hrApprovedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      logRole = 'hr';
+      logAction = 'approved_hr';
+      logComment = clampString(
+        payload.comment || 'ฝ่ายบุคคล/บัญชีตรวจสอบและอนุมัติ ส่งต่อผู้บริหาร',
+        1000
+      );
+    }
+  } else if (current.status === 'pending_manager') {
+    if (!(actorIsAdmin || (actor.role === 'manager' && inActorScope))) {
+      throw new Error('บทบาทของคุณไม่มีสิทธิ์อนุมัติในขั้นตอนผู้บริหาร');
+    }
+    patch = {
+      status: 'approved',
+      managerUid: clampString(actor.uid, 128),
+      managerName: clampString(actor.name, 200),
+      managerSignatureUrl: actorSig,
+      managerApprovedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    logRole = 'manager';
+    logAction = 'approved_manager';
+    logComment = clampString(
+      payload.comment || 'ผู้บริหารอนุมัติขั้นสุดท้ายเรียบร้อยแล้ว',
+      1000
+    );
+    notificationToCreate = {
+      requestId: id,
+      docNumber: clampString(current.docNumber, 40),
+      requesterUid: clampString(current.requesterUid, 128),
+      requesterDepartment: clampString(current.requesterDepartment, 120),
+      recipientEmail: clampString(current.requesterEmail, 200),
+      subject: clampString(
+        `[DocFlow TH] เอกสารอนุมัติเรียบร้อยแล้ว: ${current.docNumber} (${formTitle})`,
+        300
+      ),
+      body: clampString(
+        `เรียน คุณ${current.requesterName}\n\nคำร้องเอกสารเลขที่ ${current.docNumber} (${formTitle}) ได้รับการอนุมัติครบทุกขั้นตอนแล้ว\nช่องทางการรับเอกสารที่เลือก: ${
+          current.deliveryMethod === 'hardcopy'
+            ? 'เอกสารตัวจริง (Hardcopy)'
+            : current.deliveryMethod === 'letter'
+            ? 'จดหมาย / ไปรษณีย์ภายใน'
+            : 'ไฟล์ PDF'
+        }\n\nกรุณาเข้าสู่ระบบเพื่อกด "ยืนยันการรับเอกสาร" และลงลายมือชื่อรับเอกสาร`,
+        5000
+      ),
+      status: 'sent',
+      sentAt: nowIso,
+    };
+  } else {
+    throw new Error('สถานะปัจจุบันของเอกสารไม่สามารถดำเนินการนี้ได้');
+  }
+
+  try {
+    await updateDoc(reqRef, patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `requests/${id}`);
+  }
+
+  const logId = createId('log');
+  try {
+    await setDoc(doc(db, 'requests', id, 'logs', logId), {
+      requestId: id,
+      actorUid: clampString(actor.uid, 128),
+      actorName: clampString(actor.name, 200),
+      actorRole: clampString(logRole, 40),
+      action: logAction,
+      comment: logComment,
+      signatureUrl: actorSig,
+      createdAt: nowIso,
+    });
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.CREATE,
+      `requests/${id}/logs/${logId}`
+    );
+  }
+
+  if (notificationToCreate) {
+    const notifId = createId('notif');
+    try {
+      await setDoc(
+        doc(db, 'email_notifications', notifId),
+        notificationToCreate
+      );
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.CREATE,
+        `email_notifications/${notifId}`
+      );
+    }
+  }
+
+  if (payload.action !== 'receive') {
+    const nextStatus = String(patch.status || current.status);
+    const lineEventType: LineFlexEventType =
+      payload.action === 'reject'
+        ? 'rejected'
+        : nextStatus === 'approved'
+        ? 'approved'
+        : logAction === 'approved_dept_head'
+        ? 'approved_dept_head'
+        : logAction === 'approved_hr'
+        ? 'approved_hr'
+        : 'approved_manager';
+
+    const statusLabel =
+      isFingerScanRequest && nextStatus === 'approved'
+        ? 'อนุมัติเรียบร้อยแล้ว (ครบ 2 ขั้นตอน)'
+        : isItRequest && nextStatus === 'pending_hr'
+        ? 'รอฝ่ายบุคคล / เจ้าหน้าที่ IT (SAT0417) อนุมัติ'
+        : STATUS_TH_SHORT[nextStatus] || nextStatus;
+
+    void dispatchTargetedWorkflowLine({
+      req: current,
+      eventType: lineEventType,
+      nextStatus,
+      statusLabel,
+      actorName: actor.name,
+      comment: payload.comment?.trim() || undefined,
+      timestampIso: nowIso,
+      excludeUid: actor.uid,
+    });
+  }
+}
+
+export async function updateItRequestComment(
+  id: string,
+  actor: AppUser,
+  commentText: string
+): Promise<void> {
+  const actorIsIt = isItOfficerUser(actor);
+  const actorIsHr = isHrApproverUser(actor);
+  const actorIsAdmin = actor.role === 'admin';
+  if (!(actorIsIt || actorIsHr || actorIsAdmin)) {
+    throw new Error('เฉพาะเจ้าหน้าที่ IT / ฝ่ายบุคคล / Admin เท่านั้นที่บันทึกความเห็น IT ได้');
+  }
+
+  const reqRef = doc(db, 'requests', id);
+  let current: DocumentRequest;
+  try {
+    const snap = await getDoc(reqRef);
+    if (!snap.exists()) {
+      throw new Error('ไม่พบเอกสารคำร้อง');
+    }
+    current = docToRequest(snap.id, snap.data());
+  } catch (error) {
+    if (error instanceof Error && error.message === 'ไม่พบเอกสารคำร้อง') {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.GET, `requests/${id}`);
+  }
+
+  if (current.formType !== 'F-GA-007') {
+    throw new Error('ฟีเจอร์ความเห็นเจ้าหน้าที่ IT ใช้สำหรับแบบฟอร์ม F-GA-007 เท่านั้น');
+  }
+
+  const trimmed = clampString(commentText, 1000);
+  if (!trimmed) {
+    throw new Error('กรุณากรอกข้อความความคิดเห็นก่อนบันทึก');
+  }
+
+  const nowIso = new Date().toISOString();
+  try {
+    await updateDoc(reqRef, {
+      itComment: trimmed,
+      itCommentBy: clampString(actor.name, 200),
+      itCommentAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    const formTitle = FORM_TITLE_TH[current.formType] || current.formType;
+    void dispatchTargetedWorkflowLine({
+      req: current,
+      eventType: 'it_comment',
+      nextStatus: 'approved', // target requester + any @mentioned staff
+      statusLabel: `ความเห็น IT: ${trimmed.slice(0, 60)}`,
+      actorName: actor.name,
+      comment: trimmed,
+      timestampIso: nowIso,
+      extraText: trimmed,
+      excludeUid: actor.uid,
+      forceTitle: formTitle,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `requests/${id}`);
+  }
+}
+
+export async function listEmailNotifications(
+  user: AppUser
+): Promise<EmailNotification[]> {
+  try {
+    const visibleRequests = await listRequestsForUser(user);
+    const visibleIds = new Set(visibleRequests.map((r) => r.id));
+    if (visibleIds.size === 0) return [];
+
+    const q = query(
+      collection(db, 'email_notifications'),
+      orderBy('sentAt', 'desc')
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const n = d.data();
+        return {
+          id: d.id,
+          requestId: String(n.requestId || ''),
+          docNumber: n.docNumber ?? null,
+          requesterUid: n.requesterUid ?? null,
+          requesterDepartment: n.requesterDepartment ?? null,
+          recipientEmail: n.recipientEmail ?? null,
+          subject: String(n.subject || ''),
+          body: String(n.body || ''),
+          status: String(n.status || 'sent'),
+          sentAt: String(n.sentAt || ''),
+        };
+      })
+      .filter((n) => visibleIds.has(n.requestId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'email_notifications');
+  }
+}
+
+interface LineStaffCandidate {
+  uid: string;
+  empNo: string;
+  name: string;
+  role: UserRole;
+  position: string;
+  department: string;
+  lineUserId: string;
+}
+
+async function listLineLinkedCandidates(): Promise<LineStaffCandidate[]> {
+  const [empSnap, usersSnap] = await Promise.all([
+    getDocs(collection(db, 'employees')).catch(() => null),
+    getDocs(collection(db, 'users')).catch(() => null),
+  ]);
+
+  const byKey = new Map<string, LineStaffCandidate>();
+
+  if (empSnap) {
+    empSnap.docs.forEach((d) => {
+      const data = d.data();
+      const lineId = String(data.lineUserId || '').trim();
+      if (!lineId) return;
+      const empNo = String(data.empNo || d.id).trim().toUpperCase();
+      const dept = data.division
+        ? `${data.department} (${data.division})`
+        : String(data.department || '');
+      const role = resolveRoleFromPosition(data.position, data.role, dept);
+      byKey.set(`emp:${empNo}`, {
+        uid: `emp:${empNo}`,
+        empNo,
+        name: String(data.nameTh || empNo),
+        role,
+        position: String(data.position || ''),
+        department: dept,
+        lineUserId: lineId,
+      });
+    });
+  }
+
+  if (usersSnap) {
+    usersSnap.docs.forEach((d) => {
+      const data = d.data();
+      const lineId = String(data.lineUserId || '').trim();
+      if (!lineId) return;
+      const uid = String(data.uid || d.id);
+      const empNo = String(data.employeeCode || '').trim().toUpperCase();
+      const key = empNo ? `emp:${empNo}` : uid;
+      byKey.set(key, {
+        uid,
+        empNo,
+        name: String(data.name || empNo || uid),
+        role: (data.role as UserRole) || 'employee',
+        position: String(data.position || ''),
+        department: String(data.department || ''),
+        lineUserId: lineId,
+      });
+    });
+  }
+
+  return Array.from(byKey.values());
+}
+
+export async function resolveLineRecipientsForStage(params: {
+  req: Pick<
+    DocumentRequest,
+    | 'formType'
+    | 'requesterUid'
+    | 'requesterEmployeeCode'
+    | 'requesterName'
+    | 'requesterDepartment'
+    | 'formData'
+  >;
+  nextStatus: string;
+  extraText?: string;
+  excludeUid?: string;
+}): Promise<{
+  stepUserIds: string[];
+  stepNames: string[];
+  mentionUserIds: string[];
+  mentionNames: string[];
+}> {
+  const candidates = await listLineLinkedCandidates();
+  if (candidates.length === 0) {
+    return {
+      stepUserIds: [],
+      stepNames: [],
+      mentionUserIds: [],
+      mentionNames: [],
+    };
+  }
+
+  const reqEmpCode = String(
+    params.req.requesterEmployeeCode ||
+      params.req.formData?.employeeCode ||
+      ''
+  )
+    .trim()
+    .toUpperCase();
+
+  const stepMatches: LineStaffCandidate[] = [];
+  const nextStatus = params.nextStatus;
+
+  if (nextStatus === 'pending_dept_head') {
+    for (const c of candidates) {
+      if (
+        c.role === 'dept_head' &&
+        samePrimaryDepartment(c.department, params.req.requesterDepartment)
+      ) {
+        stepMatches.push(c);
+      }
+    }
+  } else if (nextStatus === 'pending_hr') {
+    for (const c of candidates) {
+      const hrMatch = isHrApproverUser(c);
+      const itMatch = params.req.formType === 'F-GA-007' && isItOfficerUser({
+        uid: c.uid,
+        employeeCode: c.empNo,
+        position: c.position,
+      });
+      if (hrMatch || itMatch) {
+        stepMatches.push(c);
+      }
+    }
+  } else if (nextStatus === 'pending_manager') {
+    for (const c of candidates) {
+      if (
+        c.role === 'manager' &&
+        samePrimaryDepartment(c.department, params.req.requesterDepartment)
+      ) {
+        stepMatches.push(c);
+      }
+    }
+    if (stepMatches.length === 0) {
+      for (const c of candidates) {
+        if (c.role === 'manager') stepMatches.push(c);
+      }
+    }
+  } else if (nextStatus === 'approved' || nextStatus === 'rejected') {
+    for (const c of candidates) {
+      if (
+        c.uid === params.req.requesterUid ||
+        (reqEmpCode && c.empNo === reqEmpCode)
+      ) {
+        stepMatches.push(c);
+      }
+    }
+  }
+
+  if (stepMatches.length === 0 && nextStatus.startsWith('pending_')) {
+    for (const c of candidates) {
+      if (c.role === 'admin') {
+        stepMatches.push(c);
+      }
+    }
+  }
+
+  const filteredStep = stepMatches.filter((c) => c.uid !== params.excludeUid);
+  const stepUserIds = Array.from(new Set(filteredStep.map((c) => c.lineUserId)));
+  const stepNames = Array.from(
+    new Set(
+      filteredStep.map((c) => (c.empNo ? `${c.name} (${c.empNo})` : c.name))
+    )
+  );
+
+  // Detect @mentions or employee codes/names in comments or form text
+  const combinedMentionSource = [
+    params.extraText || '',
+    typeof params.req.formData?.details === 'string'
+      ? params.req.formData.details
+      : '',
+    typeof params.req.formData?.reason === 'string'
+      ? params.req.formData.reason
+      : '',
+    typeof params.req.formData?.purpose === 'string'
+      ? params.req.formData.purpose
+      : '',
+  ]
+    .join(' ')
+    .trim();
+
+  const mentionMatches: LineStaffCandidate[] = [];
+  if (combinedMentionSource) {
+    const upperText = combinedMentionSource.toUpperCase();
+    for (const c of candidates) {
+      if (c.uid === params.excludeUid || stepUserIds.includes(c.lineUserId)) {
+        continue;
+      }
+      const codeHit = c.empNo && upperText.includes(c.empNo);
+      const shortName = c.name
+        .replace(/^(นาย|นางสาว|นาง|ว่าที่\s*ร\.ต\.)\s*/i, '')
+        .trim();
+      const atNameHit =
+        (shortName && combinedMentionSource.includes(`@${shortName}`)) ||
+        (c.name && combinedMentionSource.includes(`@${c.name}`));
+      if (codeHit || atNameHit) {
+        mentionMatches.push(c);
+      }
+    }
+  }
+
+  const mentionUserIds = Array.from(
+    new Set(mentionMatches.map((c) => c.lineUserId))
+  );
+  const mentionNames = Array.from(
+    new Set(
+      mentionMatches.map((c) => (c.empNo ? `${c.name} (${c.empNo})` : c.name))
+    )
+  );
+
+  return {
+    stepUserIds,
+    stepNames,
+    mentionUserIds,
+    mentionNames,
+  };
+}
+
+async function dispatchTargetedWorkflowLine(params: {
+  req: DocumentRequest;
+  eventType: LineFlexEventType;
+  nextStatus: string;
+  statusLabel: string;
+  actorName?: string;
+  comment?: string;
+  timestampIso?: string;
+  extraText?: string;
+  excludeUid?: string;
+  forceTitle?: string;
+}): Promise<void> {
+  const formTitle =
+    params.forceTitle || FORM_TITLE_TH[params.req.formType] || params.req.formType;
+  const resolved = await resolveLineRecipientsForStage({
+    req: params.req,
+    nextStatus: params.nextStatus,
+    extraText: [params.comment || '', params.extraText || ''].join(' '),
+    excludeUid: params.excludeUid,
+  });
+
+  const canApproveFromLine =
+    params.nextStatus.startsWith('pending_') &&
+    ['submitted', 'approved_dept_head', 'approved_hr'].includes(params.eventType);
+
+  const stepRecipientLabel =
+    resolved.stepNames.length > 0
+      ? resolved.stepNames.slice(0, 3).join(', ')
+      : undefined;
+
+  await sendAndLogLineFlex({
+    eventType: params.eventType,
+    requestId: params.req.id,
+    docNumber: params.req.docNumber,
+    formType: params.req.formType,
+    formTitle,
+    requesterUid: params.req.requesterUid,
+    requesterName: params.req.requesterName,
+    requesterDepartment: params.req.requesterDepartment,
+    statusLabel: params.statusLabel,
+    expectedStep: params.nextStatus,
+    includeApprovalActions: canApproveFromLine,
+    recipientLabel: stepRecipientLabel,
+    recipientNames: stepRecipientLabel,
+    toUserIds: resolved.stepUserIds,
+    sendToDefaultTargetAlso: resolved.stepUserIds.length === 0,
+    actorName: params.actorName,
+    comment: params.comment,
+    timestampIso: params.timestampIso,
+  });
+
+  if (resolved.mentionUserIds.length > 0) {
+    const mentionLabel = resolved.mentionNames.slice(0, 3).join(', ');
+    await sendAndLogLineFlex({
+      eventType: 'mentioned',
+      requestId: params.req.id,
+      docNumber: params.req.docNumber,
+      formType: params.req.formType,
+      formTitle,
+      requesterUid: params.req.requesterUid,
+      requesterName: params.req.requesterName,
+      requesterDepartment: params.req.requesterDepartment,
+      statusLabel: params.statusLabel,
+      recipientLabel: mentionLabel,
+      recipientNames: mentionLabel,
+      toUserIds: resolved.mentionUserIds,
+      sendToDefaultTargetAlso: false,
+      actorName: params.actorName,
+      comment: params.comment,
+      timestampIso: params.timestampIso,
+    });
+  }
+}
+
+export async function sendAndLogLineFlex(params: {
+  eventType: LineFlexEventType;
+  requestId: string;
+  docNumber: string;
+  formType: string;
+  formTitle?: string;
+  requesterUid?: string;
+  requesterName: string;
+  requesterDepartment: string;
+  statusLabel: string;
+  expectedStep?: string;
+  includeApprovalActions?: boolean;
+  recipientLabel?: string;
+  recipientNames?: string;
+  toUserIds?: string[];
+  sendToDefaultTargetAlso?: boolean;
+  actorName?: string;
+  comment?: string;
+  timestampIso?: string;
+}): Promise<LineNotificationRecord> {
+  const flexPayload = buildDocFlowLineFlexPayload(params);
+  const hasPrivateTargets = Boolean(params.toUserIds && params.toUserIds.length > 0);
+  const delivery = await dispatchLineFlexToServer(flexPayload, {
+    toUserIds: params.toUserIds,
+    sendToDefaultTargetAlso: params.sendToDefaultTargetAlso ?? !hasPrivateTargets,
+  });
+  const lineId = createId('line');
+  const sentAt = new Date().toISOString();
+
+  const recordData = {
+    requestId: clampString(params.requestId, 128) || 'test-preview',
+    docNumber: clampString(params.docNumber, 40) || null,
+    formType: clampString(params.formType, 32) || null,
+    eventTitle: clampString(flexPayload.altText, 200),
+    requesterUid: params.requesterUid
+      ? clampString(params.requesterUid, 128)
+      : null,
+    requesterName: clampString(params.requesterName, 200) || null,
+    requesterDepartment: clampString(params.requesterDepartment, 120) || null,
+    recipientNames: params.recipientNames
+      ? clampString(params.recipientNames, 500)
+      : null,
+    deliveryMode: clampString(
+      delivery.mode || (hasPrivateTargets ? 'private_push' : 'broadcast'),
+      40
+    ),
+    targetUrl: clampString(buildRequestDeepLink(params.requestId), 300) || APP_PUBLIC_URL,
+    flexJson: JSON.stringify(flexPayload, null, 2).slice(0, 19500),
+    deliveryStatus: delivery.deliveryStatus,
+    statusMessage: clampString(delivery.statusMessage, 500),
+    sentAt,
+  };
+
+  try {
+    await setDoc(doc(db, 'line_notifications', lineId), recordData);
+  } catch (error) {
+    console.error('Failed to persist LINE Flex log:', error);
+  }
+
+  return {
+    id: lineId,
+    ...recordData,
+  };
+}
+
+export async function listLineNotifications(
+  user: AppUser
+): Promise<LineNotificationRecord[]> {
+  try {
+    const visibleRequests = await listRequestsForUser(user);
+    const visibleIds = new Set(visibleRequests.map((r) => r.id));
+
+    const q = query(
+      collection(db, 'line_notifications'),
+      orderBy('sentAt', 'desc')
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const n = d.data();
+        return {
+          id: d.id,
+          requestId: String(n.requestId || ''),
+          docNumber: n.docNumber ?? null,
+          formType: n.formType ?? null,
+          eventTitle: String(n.eventTitle || ''),
+          requesterUid: n.requesterUid ?? null,
+          requesterName: n.requesterName ?? null,
+          requesterDepartment: n.requesterDepartment ?? null,
+          recipientNames: n.recipientNames ?? null,
+          deliveryMode: n.deliveryMode ?? null,
+          targetUrl: String(n.targetUrl || APP_PUBLIC_URL),
+          flexJson: String(n.flexJson || ''),
+          deliveryStatus:
+            (n.deliveryStatus as LineNotificationRecord['deliveryStatus']) ||
+            'queued_no_token',
+          statusMessage: n.statusMessage ?? null,
+          sentAt: String(n.sentAt || ''),
+        };
+      })
+      .filter(
+        (n) =>
+          user.role === 'admin' ||
+          n.requestId === 'test-preview' ||
+          visibleIds.has(n.requestId)
+      );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'line_notifications');
+  }
+}
+
+export function buildBellNotificationsForUser(
+  user: AppUser,
+  visibleRequests: DocumentRequest[]
+): BellNotificationItem[] {
+  const level = getUserAccessLevel(user);
+  const userIsIt = isItOfficerUser(user);
+  const items: BellNotificationItem[] = [];
+
+  for (const req of visibleRequests.slice(0, 40)) {
+    const formTitle = FORM_TITLE_TH[req.formType] || req.formType;
+    const isOwn = req.requesterUid === user.uid;
+    const isItRequest = req.formType === 'F-GA-007';
+    const isFingerScanRequest = req.formType === 'F-HR-011';
+    const statusLabel =
+      isFingerScanRequest && req.status === 'approved'
+        ? 'อนุมัติเรียบร้อยแล้ว (ครบ 2 ขั้นตอน)'
+        : isItRequest && req.status === 'pending_hr'
+        ? 'รอฝ่ายบุคคล / เจ้าหน้าที่ IT (SAT0417) อนุมัติ'
+        : STATUS_TH_SHORT[req.status] || req.status;
+
+    let category: BellNotificationItem['category'] = 'status_update';
+    let title = statusLabel;
+    let message = `${req.docNumber} · ${formTitle}`;
+
+    if (level === 'admin') {
+      if (
+        ['pending_dept_head', 'pending_hr', 'pending_manager'].includes(
+          req.status
+        )
+      ) {
+        category = 'action_required';
+        title = `รอดำเนินการ: ${statusLabel}`;
+      } else {
+        category = 'department';
+      }
+      message = `${req.docNumber} (${formTitle}) · ${req.requesterName} [${req.requesterDepartment}]`;
+    } else if (level === 'hr') {
+      if (req.status === 'pending_hr') {
+        category = 'action_required';
+        title = isItRequest
+          ? 'รอฝ่ายบุคคล / เจ้าหน้าที่ IT อนุมัติ (F-GA-007)'
+          : 'รอฝ่ายบุคคล/บัญชีตรวจสอบ';
+      } else {
+        category = 'department';
+        title = statusLabel;
+      }
+      message = `${req.docNumber} (${formTitle}) · ${req.requesterName} [${req.requesterDepartment}]`;
+    } else if (userIsIt && isItRequest) {
+      if (req.status === 'pending_hr') {
+        category = 'action_required';
+        title = 'รอเจ้าหน้าที่ IT (SAT0417) อนุมัติโดยตรง';
+      } else if (isOwn && req.status === 'approved') {
+        category = 'action_required';
+        title = 'อนุมัติแล้ว! รอคุณยืนยันรับเอกสาร';
+      } else {
+        category = isOwn ? 'status_update' : 'department';
+        title = isOwn
+          ? `คำร้อง IT ของคุณ: ${statusLabel}`
+          : `คำร้อง IT: ${statusLabel}`;
+      }
+      message = `${req.docNumber} (${formTitle}) · ${req.requesterName} [${req.requesterDepartment}]`;
+    } else if (level === 'supervisor') {
+      const needsMyAction =
+        (user.role === 'dept_head' && req.status === 'pending_dept_head') ||
+        (user.role === 'manager' && req.status === 'pending_manager') ||
+        (isOwn && req.status === 'approved' && !isFingerScanRequest);
+
+      if (needsMyAction) {
+        category = 'action_required';
+        title = isOwn
+          ? 'เอกสารของคุณอนุมัติแล้ว รอยืนยันรับ'
+          : 'คำร้องผู้ใต้บังคับบัญชารอคุณอนุมัติ';
+      } else {
+        category = isOwn ? 'status_update' : 'department';
+        title = isOwn ? `คำร้องของคุณ: ${statusLabel}` : `ในแผนก: ${statusLabel}`;
+      }
+      message = `${req.docNumber} (${formTitle}) · ${req.requesterName}`;
+    } else if (level === 'staff') {
+      if (isOwn && req.status === 'approved' && !isFingerScanRequest) {
+        category = 'action_required';
+        title = 'อนุมัติแล้ว! กรุณายืนยันรับเอกสาร';
+      } else if (isOwn) {
+        category = 'status_update';
+        title = `คำร้องของคุณ: ${statusLabel}`;
+      } else {
+        category = 'department';
+        title = `คำร้องแผนกเดียวกัน: ${statusLabel}`;
+      }
+      message = `${req.docNumber} (${formTitle}) · ${req.requesterName}`;
+    } else {
+      if (req.status === 'approved' && !isFingerScanRequest) {
+        category = 'action_required';
+        title = 'อนุมัติแล้ว! รอคุณยืนยันรับเอกสาร';
+      } else if (req.status === 'rejected') {
+        category = 'status_update';
+        title = 'เอกสารถูกปฏิเสธ / ส่งกลับแก้ไข';
+        message = `${req.docNumber} (${formTitle}) · เหตุผล: ${req.rejectedReason || '-'}`;
+      } else {
+        category = 'status_update';
+        title = statusLabel;
+      }
+    }
+
+    items.push({
+      id: `req-${req.id}-${req.status}-${new Date(req.updatedAt || req.createdAt).getTime()}`,
+      requestId: req.id,
+      docNumber: req.docNumber,
+      formType: req.formType,
+      title,
+      message,
+      category,
+      requesterName: req.requesterName,
+      requesterDepartment: req.requesterDepartment,
+      status: req.status,
+      createdAt: new Date(req.updatedAt || req.createdAt).toISOString(),
+    });
+  }
+
+  return items;
+}

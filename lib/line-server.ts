@@ -1,0 +1,1128 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const APP_PUBLIC_URL = (
+  process.env.APP_PUBLIC_URL || 'https://satdocrequest.netlify.app/'
+).trim();
+
+const FALLBACK_FIREBASE = {
+  projectId: 'yielding-toolbox-tn50x',
+  firestoreDatabaseId: 'ai-studio-docflowth-784042cf-3a81-42bc-a036-63d4a464cbc1',
+  apiKey: ['AIzaSyCfsTni', 'IPDGDROPx46TnuDyxBhTAYq7yB0'].join(''),
+};
+
+function getFirebaseRestConfig() {
+  try {
+    const candidates = [
+      path.resolve(process.cwd(), 'firebase-applet-config.json'),
+      path.resolve(process.cwd(), '..', 'firebase-applet-config.json'),
+    ];
+    for (const p of candidates) {
+      if (fs.existsSync(p)) {
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+        if (parsed?.projectId && parsed?.firestoreDatabaseId && parsed?.apiKey) {
+          return {
+            projectId: String(parsed.projectId),
+            databaseId: String(parsed.firestoreDatabaseId),
+            apiKey: String(parsed.apiKey),
+          };
+        }
+      }
+    }
+  } catch {
+    // fallback below
+  }
+  return {
+    projectId: FALLBACK_FIREBASE.projectId,
+    databaseId: FALLBACK_FIREBASE.firestoreDatabaseId,
+    apiKey: FALLBACK_FIREBASE.apiKey,
+  };
+}
+
+function getFirestoreBaseUrl() {
+  const cfg = getFirebaseRestConfig();
+  return {
+    base: `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      cfg.projectId
+    )}/databases/${encodeURIComponent(cfg.databaseId)}/documents`,
+    apiKey: cfg.apiKey,
+  };
+}
+
+function jsToFsValue(val: unknown): Record<string, any> {
+  if (val === null || val === undefined) {
+    return { nullValue: null };
+  }
+  if (typeof val === 'string') {
+    return { stringValue: val };
+  }
+  if (typeof val === 'boolean') {
+    return { booleanValue: val };
+  }
+  if (typeof val === 'number') {
+    return Number.isInteger(val)
+      ? { integerValue: String(val) }
+      : { doubleValue: val };
+  }
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((v) => jsToFsValue(v)) } };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) {
+        fields[k] = jsToFsValue(v);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function fsValueToJs(v: Record<string, any> | undefined): any {
+  if (!v) return null;
+  if ('nullValue' in v) return null;
+  if ('stringValue' in v) return v.stringValue;
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('timestampValue' in v) return String(v.timestampValue);
+  if ('arrayValue' in v) {
+    return Array.isArray(v.arrayValue?.values)
+      ? v.arrayValue.values.map((item: any) => fsValueToJs(item))
+      : [];
+  }
+  if ('mapValue' in v) {
+    return fsFieldsToJs(v.mapValue?.fields || {});
+  }
+  return null;
+}
+
+function fsFieldsToJs(fields: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(fields || {})) {
+    out[k] = fsValueToJs(v);
+  }
+  return out;
+}
+
+async function fsGetDoc(
+  docPath: string
+): Promise<{ id: string; data: Record<string, any> } | null> {
+  const { base, apiKey } = getFirestoreBaseUrl();
+  const res = await fetch(`${base}/${docPath}?key=${encodeURIComponent(apiKey)}`);
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(`Firestore GET ${docPath} error (${res.status}): ${txt.slice(0, 200)}`);
+  }
+  const json = await res.json();
+  const id = String(json.name || '').split('/').pop() || '';
+  return { id, data: fsFieldsToJs(json.fields || {}) };
+}
+
+async function fsPatchDoc(
+  docPath: string,
+  fieldsObj: Record<string, unknown>,
+  updateMask?: string[]
+): Promise<void> {
+  const { base, apiKey } = getFirestoreBaseUrl();
+  const url = new URL(`${base}/${docPath}`);
+  url.searchParams.set('key', apiKey);
+  if (updateMask && updateMask.length > 0) {
+    for (const f of updateMask) {
+      url.searchParams.append('updateMask.fieldPaths', f);
+    }
+  }
+  const fields: Record<string, any> = {};
+  for (const [k, v] of Object.entries(fieldsObj)) {
+    if (v !== undefined) {
+      fields[k] = jsToFsValue(v);
+    }
+  }
+  const res = await fetch(url.toString(), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields }),
+  });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(`Firestore PATCH ${docPath} error (${res.status}): ${txt.slice(0, 250)}`);
+  }
+}
+
+async function fsRunQuery(
+  collectionId: string,
+  fieldPath: string,
+  value: string
+): Promise<Array<{ id: string; data: Record<string, any> }>> {
+  const { base, apiKey } = getFirestoreBaseUrl();
+  const res = await fetch(`${base}:runQuery?key=${encodeURIComponent(apiKey)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath },
+            op: 'EQUAL',
+            value: { stringValue: value },
+          },
+        },
+        limit: 10,
+      },
+    }),
+  });
+  if (!res.ok) return [];
+  const rows = await res.json().catch(() => []);
+  if (!Array.isArray(rows)) return [];
+  const out: Array<{ id: string; data: Record<string, any> }> = [];
+  for (const row of rows) {
+    if (row?.document?.fields) {
+      const id = String(row.document.name || '').split('/').pop() || '';
+      out.push({ id, data: fsFieldsToJs(row.document.fields) });
+    }
+  }
+  return out;
+}
+
+async function fsListCollection(
+  collectionId: string
+): Promise<Array<{ id: string; data: Record<string, any> }>> {
+  const { base, apiKey } = getFirestoreBaseUrl();
+  const res = await fetch(
+    `${base}/${collectionId}?pageSize=300&key=${encodeURIComponent(apiKey)}`
+  );
+  if (!res.ok) return [];
+  const json = await res.json().catch(() => ({}));
+  if (!Array.isArray(json.documents)) return [];
+  return json.documents.map((d: any) => ({
+    id: String(d.name || '').split('/').pop() || '',
+    data: fsFieldsToJs(d.fields || {}),
+  }));
+}
+
+export function resolveLineCallbackRedirectUri(originParam?: string | null): string {
+  const envAppUrl = (process.env.APP_URL || '').trim();
+  if (envAppUrl) {
+    return `${envAppUrl.replace(/\/+$/, '')}/api/line/callback`;
+  }
+  if (originParam) {
+    try {
+      const parsed = new URL(originParam);
+      if (
+        parsed.protocol === 'https:' &&
+        (parsed.hostname === 'satdocrequest.netlify.app' ||
+          parsed.hostname.endsWith('.netlify.app') ||
+          parsed.hostname.endsWith('.run.app'))
+      ) {
+        return `${parsed.origin}/api/line/callback`;
+      }
+      if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+        return `${parsed.origin}/api/line/callback`;
+      }
+    } catch {
+      // ignore invalid origin
+    }
+  }
+  const fallbackBase = (
+    process.env.URL ||
+    process.env.APP_PUBLIC_URL ||
+    'https://satdocrequest.netlify.app'
+  ).replace(/\/+$/, '');
+  return `${fallbackBase}/api/line/callback`;
+}
+
+function signOAuthState(redirectUri: string, secret: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      nonce: crypto.randomBytes(12).toString('hex'),
+      exp: Date.now() + 15 * 60 * 1000,
+      redirectUri,
+    }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', secret)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyOAuthState(
+  state: string,
+  secret: string
+): { redirectUri: string } | null {
+  const parts = String(state || '').split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expected = crypto
+    .createHmac('sha256', secret)
+    .update(payload)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!data?.exp || Date.now() > Number(data.exp) || !data?.redirectUri) {
+      return null;
+    }
+    return { redirectUri: String(data.redirectUri) };
+  } catch {
+    return null;
+  }
+}
+
+export function buildLineAuthUrlResponse(originParam?: string | null) {
+  const clientId = (process.env.LINE_LOGIN_CHANNEL_ID || '').trim();
+  const clientSecret = (process.env.LINE_LOGIN_CHANNEL_SECRET || '').trim();
+  const redirectUri = resolveLineCallbackRedirectUri(originParam);
+
+  if (!clientId || !clientSecret) {
+    return {
+      ok: false,
+      configured: false,
+      redirectUri,
+      message:
+        'ยังไม่ได้ตั้งค่า LINE_LOGIN_CHANNEL_ID และ LINE_LOGIN_CHANNEL_SECRET บนเซิร์ฟเวอร์',
+    };
+  }
+
+  const state = signOAuthState(redirectUri, clientSecret);
+  const params = new URLSearchParams({
+    response_type: 'code',
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    state,
+    scope: 'profile openid',
+  });
+
+  return {
+    ok: true,
+    configured: true,
+    redirectUri,
+    url: `https://access.line.me/oauth2/v2.1/authorize?${params.toString()}`,
+  };
+}
+
+function renderOAuthPopupHtml(payload: Record<string, any>, fallbackText: string): string {
+  const serialized = JSON.stringify(payload).replace(/</g, '\\u003c');
+  return `<!DOCTYPE html>
+<html lang="th">
+<head><meta charset="utf-8"><title>LINE Login</title></head>
+<body style="font-family:sans-serif;padding:24px;text-align:center;color:#0f172a;">
+  <p>${fallbackText}</p>
+  <script>
+    if (window.opener) {
+      window.opener.postMessage(${serialized}, '*');
+      window.close();
+    } else {
+      window.location.href = '/';
+    }
+  </script>
+</body>
+</html>`;
+}
+
+export async function processLineOAuthCallback(query: {
+  code?: string;
+  state?: string;
+  error?: string;
+  error_description?: string;
+}): Promise<{ statusCode: number; html: string }> {
+  const clientId = (process.env.LINE_LOGIN_CHANNEL_ID || '').trim();
+  const clientSecret = (process.env.LINE_LOGIN_CHANNEL_SECRET || '').trim();
+
+  if (query.error) {
+    return {
+      statusCode: 400,
+      html: renderOAuthPopupHtml(
+        {
+          type: 'LINE_OAUTH_ERROR',
+          message: query.error_description || query.error || 'ยกเลิกการเข้าสู่ระบบ LINE',
+        },
+        'การเข้าสู่ระบบด้วย LINE ถูกยกเลิก สามารถปิดหน้าต่างนี้ได้'
+      ),
+    };
+  }
+
+  if (!clientId || !clientSecret) {
+    return {
+      statusCode: 500,
+      html: renderOAuthPopupHtml(
+        {
+          type: 'LINE_OAUTH_ERROR',
+          message: 'เซิร์ฟเวอร์ยังไม่ได้ตั้งค่า LINE_LOGIN_CHANNEL_ID / SECRET',
+        },
+        'ยังไม่ได้ตั้งค่า LINE Login Channel บนเซิร์ฟเวอร์'
+      ),
+    };
+  }
+
+  const verifiedState = verifyOAuthState(String(query.state || ''), clientSecret);
+  if (!verifiedState || !query.code) {
+    return {
+      statusCode: 400,
+      html: renderOAuthPopupHtml(
+        {
+          type: 'LINE_OAUTH_ERROR',
+          message: 'OAuth state ไม่ถูกต้องหรือหมดอายุ กรุณาลองใหม่อีกครั้ง',
+        },
+        'ข้อมูลยืนยันตัวตน LINE หมดอายุ กรุณาปิดหน้าต่างแล้วลองใหม่'
+      ),
+    };
+  }
+
+  try {
+    const tokenRes = await fetch('https://api.line.me/oauth2/v2.1/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: String(query.code),
+        redirect_uri: verifiedState.redirectUri,
+        client_id: clientId,
+        client_secret: clientSecret,
+      }),
+    });
+
+    const tokenJson = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok || !tokenJson?.access_token) {
+      throw new Error(
+        tokenJson?.error_description || `LINE Token Exchange Error (${tokenRes.status})`
+      );
+    }
+
+    const profileRes = await fetch('https://api.line.me/v2/profile', {
+      headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+    });
+    const profileJson = await profileRes.json().catch(() => ({}));
+    if (!profileRes.ok || !profileJson?.userId) {
+      throw new Error('ไม่สามารถอ่านโปรไฟล์ผู้ใช้ LINE ได้');
+    }
+
+    return {
+      statusCode: 200,
+      html: renderOAuthPopupHtml(
+        {
+          type: 'LINE_OAUTH_SUCCESS',
+          lineProfile: {
+            lineUserId: String(profileJson.userId),
+            displayName: String(profileJson.displayName || 'LINE User'),
+            pictureUrl: profileJson.pictureUrl
+              ? String(profileJson.pictureUrl)
+              : null,
+          },
+        },
+        'เข้าสู่ระบบด้วย LINE สำเร็จ หน้าต่างนี้จะปิดลงอัตโนมัติ'
+      ),
+    };
+  } catch (err: any) {
+    return {
+      statusCode: 400,
+      html: renderOAuthPopupHtml(
+        {
+          type: 'LINE_OAUTH_ERROR',
+          message: err?.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อ LINE Login',
+        },
+        'เกิดข้อผิดพลาดในการเข้าสู่ระบบ LINE'
+      ),
+    };
+  }
+}
+
+export async function dispatchLineFlexMessages(params: {
+  altText: string;
+  contents: Record<string, any>;
+  toUserIds?: string[];
+  sendToDefaultTargetAlso?: boolean;
+}) {
+  const token = (process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
+  const targetRaw = (process.env.LINE_TARGET_ID || '').trim();
+
+  if (!token) {
+    return {
+      statusCode: 200,
+      body: {
+        ok: true,
+        sent: false,
+        configured: false,
+        mode: 'unconfigured',
+        message:
+          'สร้าง LINE Flex Payload สำเร็จ (รอตั้งค่า LINE_CHANNEL_ACCESS_TOKEN เพื่อส่งเข้า LINE OA อัตโนมัติ)',
+      },
+    };
+  }
+
+  const flexMessage = {
+    type: 'flex',
+    altText: String(params.altText || 'แจ้งเตือนเอกสาร DocFlow').slice(0, 400),
+    contents: params.contents,
+  };
+
+  const privateIds = Array.from(
+    new Set(
+      (Array.isArray(params.toUserIds) ? params.toUserIds : [])
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const envTargets = targetRaw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s && s.toLowerCase() !== 'broadcast');
+
+  const combinedTargets = Array.from(
+    new Set([
+      ...privateIds,
+      ...(privateIds.length === 0 || params.sendToDefaultTargetAlso ? envTargets : []),
+    ])
+  );
+
+  if (combinedTargets.length > 0) {
+    let sentCount = 0;
+    let lastError = '';
+    for (const to of combinedTargets) {
+      const response = await fetch('https://api.line.me/v2/bot/message/push', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ to, messages: [flexMessage] }),
+      });
+      if (response.ok) {
+        sentCount += 1;
+      } else {
+        lastError = await response.text().catch(() => '');
+      }
+    }
+
+    if (sentCount === 0) {
+      return {
+        statusCode: 502,
+        body: {
+          ok: false,
+          sent: false,
+          configured: true,
+          mode: privateIds.length > 0 ? 'private_push' : 'push',
+          message: `LINE Push API Error: ${lastError.slice(0, 200)}`,
+        },
+      };
+    }
+
+    const mode = privateIds.length > 0 ? 'private_push' : 'push';
+    return {
+      statusCode: 200,
+      body: {
+        ok: true,
+        sent: true,
+        configured: true,
+        mode,
+        message:
+          privateIds.length > 0
+            ? `ส่งแจ้งเตือนส่วนตัวเข้า LINE สำเร็จ ${sentCount} รายการ`
+            : `ส่ง LINE Flex Notification ไปยัง ${sentCount} ปลายทางสำเร็จแล้ว`,
+      },
+    };
+  }
+
+  const response = await fetch('https://api.line.me/v2/bot/message/broadcast', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ messages: [flexMessage] }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    return {
+      statusCode: 502,
+      body: {
+        ok: false,
+        sent: false,
+        configured: true,
+        mode: 'broadcast',
+        message: `LINE Broadcast API Error (${response.status}): ${errText.slice(0, 200)}`,
+      },
+    };
+  }
+
+  return {
+    statusCode: 200,
+    body: {
+      ok: true,
+      sent: true,
+      configured: true,
+      mode: 'broadcast',
+      message: 'ส่ง LINE Flex Notification (Broadcast) สำเร็จแล้ว',
+    },
+  };
+}
+
+async function replyLineMessage(replyToken: string, messages: Array<Record<string, any>>) {
+  const token = (process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
+  if (!token || !replyToken) return;
+  await fetch('https://api.line.me/v2/bot/message/reply', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ replyToken, messages }),
+  }).catch(() => {});
+}
+
+async function fetchBotUserProfile(userId: string): Promise<{
+  displayName: string;
+  pictureUrl: string | null;
+}> {
+  const token = (process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
+  if (!token || !userId) return { displayName: 'LINE User', pictureUrl: null };
+  try {
+    const res = await fetch(
+      `https://api.line.me/v2/bot/profile/${encodeURIComponent(userId)}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!res.ok) return { displayName: 'LINE User', pictureUrl: null };
+    const json = await res.json();
+    return {
+      displayName: String(json.displayName || 'LINE User'),
+      pictureUrl: json.pictureUrl ? String(json.pictureUrl) : null,
+    };
+  } catch {
+    return { displayName: 'LINE User', pictureUrl: null };
+  }
+}
+
+function samePrimaryDepartmentServer(deptA?: string | null, deptB?: string | null): boolean {
+  const a = String(deptA || '').split('(')[0].trim().toLowerCase();
+  const b = String(deptB || '').split('(')[0].trim().toLowerCase();
+  if (!a || !b) return false;
+  return a === b || a.startsWith(`${b} /`) || b.startsWith(`${a} /`);
+}
+
+function isHrUserServer(user: Record<string, any>): boolean {
+  if (user.role === 'hr') return true;
+  const dept = String(user.department || '');
+  const pos = String(user.position || '');
+  return (
+    (/\bhr\b|hr\/ga|ฝ่ายบุคคล|ทรัพยากรบุคคล/i.test(dept)) &&
+    user.role !== 'dept_head' &&
+    user.role !== 'manager' &&
+    !/\bdriver\b|\boperator\b|\btechnician\b/i.test(pos) &&
+    /\b(?:hr|general affairs|senior officer)\b/i.test(pos)
+  );
+}
+
+function isItUserServer(user: Record<string, any>): boolean {
+  const empCode = String(user.employeeCode || user.empNo || '').trim().toUpperCase();
+  const uid = String(user.uid || '').trim().toUpperCase();
+  const pos = String(user.position || '');
+  return empCode === 'SAT0417' || uid === 'EMP:SAT0417' || /\bIT\s*Officer\b/i.test(pos);
+}
+
+function buildQuickFlexBubble(params: {
+  headerBg: string;
+  badgeText: string;
+  headerTitle: string;
+  subtitle: string;
+  rows: Array<[string, string]>;
+  buttonLabel: string;
+  buttonUri: string;
+  extraPostback?: { label: string; data: string; displayText: string };
+}) {
+  const footerContents: Record<string, any>[] = [];
+  if (params.extraPostback) {
+    footerContents.push({
+      type: 'button',
+      style: 'primary',
+      color: '#047857',
+      height: 'sm',
+      action: {
+        type: 'postback',
+        label: params.extraPostback.label,
+        data: params.extraPostback.data,
+        displayText: params.extraPostback.displayText,
+      },
+    });
+  }
+  footerContents.push({
+    type: 'button',
+    style: 'primary',
+    color: '#1E3A8A',
+    height: 'sm',
+    action: {
+      type: 'uri',
+      label: params.buttonLabel,
+      uri: params.buttonUri,
+    },
+  });
+
+  return {
+    type: 'flex',
+    altText: `${params.headerTitle}: ${params.subtitle}`,
+    contents: {
+      type: 'bubble',
+      size: 'mega',
+      header: {
+        type: 'box',
+        layout: 'vertical',
+        backgroundColor: params.headerBg,
+        paddingAll: '16px',
+        contents: [
+          {
+            type: 'box',
+            layout: 'horizontal',
+            justifyContent: 'space-between',
+            contents: [
+              {
+                type: 'text',
+                text: 'SUMINO AAPICO · DocFlow',
+                color: '#DBEAFE',
+                size: 'xxs',
+                weight: 'bold',
+              },
+              {
+                type: 'text',
+                text: params.badgeText,
+                color: '#FDE68A',
+                size: 'xxs',
+                weight: 'bold',
+                align: 'end',
+              },
+            ],
+          },
+          {
+            type: 'text',
+            text: params.headerTitle,
+            color: '#FFFFFF',
+            size: 'md',
+            weight: 'bold',
+            margin: 'sm',
+            wrap: true,
+          },
+        ],
+      },
+      body: {
+        type: 'box',
+        layout: 'vertical',
+        paddingAll: '16px',
+        spacing: 'sm',
+        contents: [
+          {
+            type: 'text',
+            text: params.subtitle,
+            weight: 'bold',
+            size: 'sm',
+            color: '#0F172A',
+            wrap: true,
+          },
+          { type: 'separator', margin: 'md' },
+          {
+            type: 'box',
+            layout: 'vertical',
+            margin: 'md',
+            spacing: 'sm',
+            contents: params.rows.map(([label, value]) => ({
+              type: 'box',
+              layout: 'baseline',
+              spacing: 'sm',
+              contents: [
+                { type: 'text', text: label, color: '#64748B', size: 'xs', flex: 3 },
+                {
+                  type: 'text',
+                  text: value || '-',
+                  color: '#0F172A',
+                  size: 'xs',
+                  weight: 'bold',
+                  wrap: true,
+                  flex: 7,
+                },
+              ],
+            })),
+          },
+        ],
+      },
+      footer: {
+        type: 'box',
+        layout: 'vertical',
+        spacing: 'sm',
+        paddingAll: '14px',
+        backgroundColor: '#F8FAFC',
+        contents: footerContents,
+      },
+    },
+  };
+}
+
+export async function processLineWebhookEvent(params: {
+  rawBody: string;
+  signatureHeader?: string;
+}): Promise<{ statusCode: number; body: Record<string, any> }> {
+  const channelSecret = (process.env.LINE_CHANNEL_SECRET || '').trim();
+  if (channelSecret) {
+    const expectedSig = crypto
+      .createHmac('sha256', channelSecret)
+      .update(params.rawBody, 'utf8')
+      .digest('base64');
+    if (expectedSig !== String(params.signatureHeader || '')) {
+      return {
+        statusCode: 401,
+        body: { ok: false, message: 'Invalid X-Line-Signature' },
+      };
+    }
+  }
+
+  let parsed: any = {};
+  try {
+    parsed = JSON.parse(params.rawBody || '{}');
+  } catch {
+    return { statusCode: 400, body: { ok: false, message: 'Invalid JSON' } };
+  }
+
+  const events = Array.isArray(parsed.events) ? parsed.events : [];
+  for (const event of events) {
+    const userId = String(event?.source?.userId || '').trim();
+    const replyToken = String(event?.replyToken || '').trim();
+    if (!userId) continue;
+
+    // 1. Self-link via chat text message containing Employee Code (e.g. SAT0009)
+    if (event.type === 'message' && event.message?.type === 'text') {
+      const text = String(event.message.text || '').trim();
+      const match = text.match(/\b(SAT[A-Z0-9]{2,12})\b/i);
+      if (match) {
+        const empNo = match[1].toUpperCase();
+        const empDoc = await fsGetDoc(`employees/${empNo}`).catch(() => null);
+        if (!empDoc) {
+          await replyLineMessage(replyToken, [
+            {
+              type: 'text',
+              text: `ไม่พบรหัสพนักงาน ${empNo} ในฐานข้อมูล กรุณาตรวจสอบรหัสพนักงานให้ถูกต้อง`,
+            },
+          ]);
+          continue;
+        }
+        const lineProfile = await fetchBotUserProfile(userId);
+        const nowIso = new Date().toISOString();
+        await fsPatchDoc(
+          `employees/${empNo}`,
+          {
+            lineUserId: userId,
+            lineDisplayName: lineProfile.displayName,
+            linePictureUrl: lineProfile.pictureUrl,
+            lineLinkedAt: nowIso,
+          },
+          ['lineUserId', 'lineDisplayName', 'linePictureUrl', 'lineLinkedAt']
+        );
+
+        const empUid = `emp:${empNo}`;
+        const existingUser = await fsGetDoc(`users/${empUid}`).catch(() => null);
+        const deptLabel = empDoc.data.division
+          ? `${empDoc.data.department} (${empDoc.data.division})`
+          : String(empDoc.data.department || 'ทั่วไป');
+
+        if (existingUser) {
+          await fsPatchDoc(
+            `users/${empUid}`,
+            {
+              lineUserId: userId,
+              lineDisplayName: lineProfile.displayName,
+              linePictureUrl: lineProfile.pictureUrl,
+              lineLinkedAt: nowIso,
+            },
+            ['lineUserId', 'lineDisplayName', 'linePictureUrl', 'lineLinkedAt']
+          );
+        } else {
+          await fsPatchDoc(`users/${empUid}`, {
+            uid: empUid,
+            name: String(empDoc.data.nameTh || empNo),
+            email: `${empNo.toLowerCase()}@suminoaapico.local`,
+            employeeCode: empNo,
+            position: String(empDoc.data.position || ''),
+            department: deptLabel,
+            role: String(empDoc.data.role || 'employee'),
+            lineUserId: userId,
+            lineDisplayName: lineProfile.displayName,
+            linePictureUrl: lineProfile.pictureUrl,
+            lineLinkedAt: nowIso,
+            createdAt: nowIso,
+          });
+        }
+
+        const confirmFlex = buildQuickFlexBubble({
+          headerBg: '#047857',
+          badgeText: 'ผูกบัญชีสำเร็จ',
+          headerTitle: 'เชื่อมต่อ LINE กับบัญชีพนักงานแล้ว',
+          subtitle: `${empDoc.data.nameTh} (${empNo})`,
+          rows: [
+            ['ตำแหน่ง', String(empDoc.data.position || '-')],
+            ['แผนก', deptLabel],
+            ['บัญชี LINE', lineProfile.displayName],
+          ],
+          buttonLabel: 'เปิดระบบ DocFlow',
+          buttonUri: APP_PUBLIC_URL,
+        });
+        await replyLineMessage(replyToken, [confirmFlex]);
+      }
+      continue;
+    }
+
+    // 2. Direct One-Tap Approval via LINE Flex Postback
+    if (event.type === 'postback' && typeof event.postback?.data === 'string') {
+      const pb = new URLSearchParams(event.postback.data);
+      const action = pb.get('action');
+      const requestId = pb.get('requestId') || '';
+      const expectedStep = pb.get('step') || '';
+
+      if (action !== 'approve' || !requestId) continue;
+
+      const usersMatched = await fsRunQuery('users', 'lineUserId', userId);
+      let actor = usersMatched[0]?.data || null;
+      let actorEmp: Record<string, any> | null = null;
+      if (!actor) {
+        const empsMatched = await fsRunQuery('employees', 'lineUserId', userId);
+        actorEmp = empsMatched[0]?.data || null;
+        if (actorEmp?.empNo) {
+          const empUserDoc = await fsGetDoc(`users/emp:${actorEmp.empNo}`).catch(
+            () => null
+          );
+          actor = empUserDoc?.data || {
+            uid: `emp:${actorEmp.empNo}`,
+            name: actorEmp.nameTh,
+            employeeCode: actorEmp.empNo,
+            position: actorEmp.position,
+            department: actorEmp.division
+              ? `${actorEmp.department} (${actorEmp.division})`
+              : actorEmp.department,
+            role: actorEmp.role || 'employee',
+            signatureUrl: null,
+          };
+        }
+      }
+
+      if (!actor) {
+        await replyLineMessage(replyToken, [
+          {
+            type: 'text',
+            text: `บัญชี LINE นี้ยังไม่ได้ผูกกับรหัสพนักงาน\nกรุณาพิมพ์รหัสพนักงาน (เช่น SAT0011) ส่งมาในแชทนี้ หรือเข้าสู่ระบบด้วย LINE ที่ ${APP_PUBLIC_URL}`,
+          },
+        ]);
+        continue;
+      }
+
+      const reqDoc = await fsGetDoc(`requests/${requestId}`).catch(() => null);
+      if (!reqDoc) {
+        await replyLineMessage(replyToken, [
+          { type: 'text', text: 'ไม่พบเอกสารคำร้องในระบบ' },
+        ]);
+        continue;
+      }
+      const req = reqDoc.data;
+      if (expectedStep && req.status !== expectedStep) {
+        await replyLineMessage(replyToken, [
+          {
+            type: 'text',
+            text: `เอกสารเลขที่ ${req.docNumber} ถูกพิจารณาไปแล้ว (สถานะปัจจุบัน: ${req.status})`,
+          },
+        ]);
+        continue;
+      }
+
+      const isItRequest = req.formType === 'F-GA-007';
+      const isFingerScanRequest = req.formType === 'F-HR-011';
+      const isAdmin = actor.role === 'admin';
+      const sameDept = samePrimaryDepartmentServer(
+        actor.department,
+        req.requesterDepartment
+      );
+      const canAct =
+        (req.status === 'pending_dept_head' &&
+          (isAdmin || (actor.role === 'dept_head' && sameDept))) ||
+        (req.status === 'pending_hr' &&
+          (isAdmin || isHrUserServer(actor) || (isItRequest && isItUserServer(actor)))) ||
+        (req.status === 'pending_manager' &&
+          (isAdmin || (actor.role === 'manager' && sameDept)));
+
+      if (!canAct) {
+        await replyLineMessage(replyToken, [
+          {
+            type: 'text',
+            text: `คุณ (${actor.name}) ไม่มีสิทธิ์อนุมัติเอกสาร ${req.docNumber} ในขั้นตอนนี้`,
+          },
+        ]);
+        continue;
+      }
+
+      const nowIso = new Date().toISOString();
+      const actorSig = actor.signatureUrl || null;
+      let patch: Record<string, any> = {};
+      let logAction = 'approved_dept_head';
+      let logRole = String(actor.role || 'employee');
+      let nextStatusLabel = '';
+
+      if (req.status === 'pending_dept_head') {
+        const nextStatus = isFingerScanRequest ? 'approved' : 'pending_hr';
+        nextStatusLabel = isFingerScanRequest
+          ? 'อนุมัติเรียบร้อยแล้ว (ครบ 2 ขั้นตอน)'
+          : isItRequest
+          ? 'รอฝ่ายบุคคล / เจ้าหน้าที่ IT (SAT0417) อนุมัติ'
+          : 'รอฝ่ายบุคคล/บัญชีตรวจสอบ';
+        patch = {
+          status: nextStatus,
+          deptHeadUid: String(actor.uid || ''),
+          deptHeadName: String(actor.name || ''),
+          deptHeadSignatureUrl: actorSig,
+          deptHeadApprovedAt: nowIso,
+          updatedAt: nowIso,
+        };
+        logAction = 'approved_dept_head';
+        logRole = 'dept_head';
+      } else if (req.status === 'pending_hr') {
+        const nextStatus = isItRequest ? 'approved' : 'pending_manager';
+        nextStatusLabel = isItRequest
+          ? 'อนุมัติเรียบร้อยแล้ว (ครบ 3 ขั้นตอน)'
+          : 'รอผู้บริหารอนุมัติขั้นสุดท้าย';
+        patch = {
+          status: nextStatus,
+          hrUid: String(actor.uid || ''),
+          hrName: String(actor.name || ''),
+          hrSignatureUrl: actorSig,
+          hrApprovedAt: nowIso,
+          updatedAt: nowIso,
+        };
+        logAction = 'approved_hr';
+        logRole = isItUserServer(actor) && !isHrUserServer(actor) ? 'เจ้าหน้าที่ IT (SAT0417)' : 'hr';
+      } else {
+        nextStatusLabel = 'อนุมัติเรียบร้อยแล้ว';
+        patch = {
+          status: 'approved',
+          managerUid: String(actor.uid || ''),
+          managerName: String(actor.name || ''),
+          managerSignatureUrl: actorSig,
+          managerApprovedAt: nowIso,
+          updatedAt: nowIso,
+        };
+        logAction = 'approved_manager';
+        logRole = 'manager';
+      }
+
+      await fsPatchDoc(
+        `requests/${requestId}`,
+        patch,
+        Object.keys(patch)
+      );
+
+      const logId = `log_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      await fsPatchDoc(`requests/${requestId}/logs/${logId}`, {
+        requestId,
+        actorUid: String(actor.uid || ''),
+        actorName: String(actor.name || ''),
+        actorRole: logRole.slice(0, 40),
+        action: logAction,
+        comment: 'อนุมัติเอกสารโดยตรงผ่าน LINE Flex',
+        signatureUrl: actorSig,
+        createdAt: nowIso,
+      });
+
+      const detailUrl = `${APP_PUBLIC_URL.replace(/\/+$/, '')}/?requestId=${encodeURIComponent(
+        requestId
+      )}`;
+      const approveUrl = `${detailUrl}&lineAction=approve`;
+
+      const replyFlex = buildQuickFlexBubble({
+        headerBg: '#047857',
+        badgeText: 'อนุมัติผ่าน LINE สำเร็จ',
+        headerTitle: `อนุมัติ ${req.docNumber} เรียบร้อยแล้ว`,
+        subtitle: `แบบฟอร์ม ${req.formType} · ${req.requesterName}`,
+        rows: [
+          ['ผู้อนุมัติ', String(actor.name || '')],
+          ['สถานะล่าสุด', nextStatusLabel],
+          ['ลายเซ็นที่แนบ', actorSig ? 'ใช้ลายเซ็นที่จำไว้ใน Firestore' : 'ไม่มีรูปลายเซ็นในโปรไฟล์'],
+        ],
+        buttonLabel: 'ดูรายละเอียดเอกสารบนเว็บ',
+        buttonUri: detailUrl,
+      });
+      await replyLineMessage(replyToken, [replyFlex]);
+
+      // Notify next workflow step recipients privately via LINE Push
+      const nextStatus = String(patch.status);
+      const allEmps = await fsListCollection('employees').catch(() => []);
+      const nextTargets: string[] = [];
+
+      for (const e of allEmps) {
+        const d = e.data;
+        const targetLineId = String(d.lineUserId || '').trim();
+        if (!targetLineId || targetLineId === userId) continue;
+        const empDept = d.division ? `${d.department} (${d.division})` : d.department;
+        if (
+          nextStatus === 'pending_hr' &&
+          (isHrUserServer({ ...d, department: empDept }) ||
+            (isItRequest && isItUserServer({ ...d, empNo: d.empNo })))
+        ) {
+          nextTargets.push(targetLineId);
+        } else if (
+          nextStatus === 'pending_manager' &&
+          d.role === 'manager' &&
+          samePrimaryDepartmentServer(empDept, req.requesterDepartment)
+        ) {
+          nextTargets.push(targetLineId);
+        } else if (
+          nextStatus === 'approved' &&
+          (String(d.empNo || '').toUpperCase() ===
+            String(req.requesterEmployeeCode || '').toUpperCase() ||
+            `emp:${String(d.empNo || '').toUpperCase()}` === req.requesterUid)
+        ) {
+          nextTargets.push(targetLineId);
+        }
+      }
+
+      if (nextTargets.length > 0) {
+        const nextFlex = buildQuickFlexBubble({
+          headerBg: nextStatus === 'approved' ? '#047857' : '#1E3A8A',
+          badgeText: nextStatus === 'approved' ? 'อนุมัติสมบูรณ์' : 'รอพิจารณาขั้นตอนถัดไป',
+          headerTitle:
+            nextStatus === 'approved'
+              ? 'เอกสารของคุณได้รับการอนุมัติแล้ว'
+              : 'มีเอกสารรอคุณอนุมัติขั้นตอนถัดไป',
+          subtitle: `${req.docNumber} (${req.formType})`,
+          rows: [
+            ['ผู้ยื่นคำร้อง', String(req.requesterName || '')],
+            ['แผนก', String(req.requesterDepartment || '')],
+            ['สถานะล่าสุด', nextStatusLabel],
+            ['ผู้อนุมัติก่อนหน้า', String(actor.name || '')],
+          ],
+          buttonLabel:
+            nextStatus === 'approved' ? 'ดูรายละเอียดเอกสาร' : 'อนุมัติ / พิจารณาบนเว็บ',
+          buttonUri: nextStatus === 'approved' ? detailUrl : approveUrl,
+          extraPostback:
+            nextStatus.startsWith('pending_')
+              ? {
+                  label: 'อนุมัติทันทีผ่าน LINE',
+                  data: `action=approve&requestId=${encodeURIComponent(
+                    requestId
+                  )}&step=${encodeURIComponent(nextStatus)}`,
+                  displayText: `ยืนยันอนุมัติเอกสาร ${req.docNumber}`,
+                }
+              : undefined,
+        });
+
+        await dispatchLineFlexMessages({
+          altText: nextFlex.altText,
+          contents: nextFlex.contents,
+          toUserIds: nextTargets,
+          sendToDefaultTargetAlso: false,
+        });
+      }
+    }
+  }
+
+  return { statusCode: 200, body: { ok: true } };
+}

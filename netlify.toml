@@ -1,0 +1,39 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+  functions = "netlify/functions"
+
+[[redirects]]
+  from = "/api/line/auth-url"
+  to = "/.netlify/functions/line-auth"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/line/callback"
+  to = "/.netlify/functions/line-auth"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/line/callback/"
+  to = "/.netlify/functions/line-auth"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/line/webhook"
+  to = "/.netlify/functions/line-webhook"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/line/*"
+  to = "/.netlify/functions/line-send-flex"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
