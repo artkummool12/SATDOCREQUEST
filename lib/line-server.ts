@@ -860,11 +860,83 @@ function samePrimaryDepartmentServer(deptA?: string | null, deptB?: string | nul
   const a = String(deptA || '').split('(')[0].trim().toLowerCase();
   const b = String(deptB || '').split('(')[0].trim().toLowerCase();
   if (!a || !b) return false;
-  return a === b || a.startsWith(`${b} /`) || b.startsWith(`${a} /`);
+  if (a === b || a.startsWith(`${b} /`) || b.startsWith(`${a} /`)) return true;
+  if (
+    (a === 'sales / purchasing / pe' && b === 'production engineering') ||
+    (b === 'sales / purchasing / pe' && a === 'production engineering')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+const SERVER_CORPORATE_EMAILS: Record<string, string> = {
+  SAT0009: 'duangrat.t@suminoaapico.com',
+  SAT0011: 'thitaporn.j@suminoaapico.com',
+  SAT0016: 'akekarin.s@suminoaapico.com',
+  SAT0085: 'ekkaphop.p@suminoaapico.com',
+  SAT0107: 'jirawan.i@suminoaapico.com',
+  SAT0164: 'wassana.f@suminoaapico.com',
+  SAT0214: 'benjawan.t@suminoaapico.com',
+  SAT0247: 'thanawuth.p@suminoaapico.com',
+  SAT0312: 'kitsana.a@suminoaapico.com',
+  SAT0417: 'admin.it@suminoaapico.com',
+};
+
+function resolveRoleServer(
+  position?: string | null,
+  fallbackRole?: string | null,
+  department?: string | null,
+  empNo?: string | null,
+  email?: string | null
+): string {
+  const pos = String(position || '').trim();
+  const normalized = String(fallbackRole || '').trim().toLowerCase();
+  const code = String(empNo || '').trim().toUpperCase();
+  const mail = String(email || '').trim().toLowerCase();
+
+  if (
+    /administrator/i.test(pos) ||
+    normalized === 'admin' ||
+    code === 'SAT0417' ||
+    mail === 'admin.it@suminoaapico.com' ||
+    mail === 'it.sumino.apico@gmail.com'
+  ) {
+    return 'admin';
+  }
+  if (/assist(?:ant)?\s*\.?\s*manager|asst\.?\s*manager/i.test(pos)) {
+    return 'dept_head';
+  }
+  if (
+    code === 'SAT0009' ||
+    code === 'SAT0406' ||
+    mail === 'duangrat.t@suminoaapico.com' ||
+    (/\bhr\b|hr\/ga|ฝ่ายบุคคล|ทรัพยากรบุคคล/i.test(String(department || '')) &&
+      !/\bdriver\b|\boperator\b|\btechnician\b/i.test(pos) &&
+      (/\b(?:hr|general affairs|senior officer)\b/i.test(pos) || normalized === 'hr'))
+  ) {
+    return 'hr';
+  }
+  if (['dept_head', 'hr', 'manager', 'employee'].includes(normalized)) {
+    return normalized;
+  }
+  return 'employee';
 }
 
 function isHrUserServer(user: Record<string, any>): boolean {
   if (user.role === 'hr') return true;
+  const code = String(user.employeeCode || user.empNo || '').trim().toUpperCase();
+  const uid = String(user.uid || '').trim().toUpperCase();
+  const email = String(user.email || '').trim().toLowerCase();
+  if (
+    code === 'SAT0009' ||
+    code === 'SAT0406' ||
+    uid === 'EMP:SAT0009' ||
+    uid === 'EMP:SAT0406' ||
+    email === 'duangrat.t@suminoaapico.com'
+  ) {
+    return true;
+  }
   const dept = String(user.department || '');
   const pos = String(user.position || '');
   return (
@@ -911,6 +983,7 @@ function buildQuickFlexBubble(params: {
   buttonLabel: string;
   buttonUri: string;
   extraPostback?: { label: string; data: string; displayText: string };
+  rejectPostback?: { label: string; data: string; displayText: string };
 }) {
   const docTheme = (params.formType && DOC_THEME_SERVER[params.formType]) || {
     headerBg: params.headerBg || '#1E3A8A',
@@ -925,7 +998,41 @@ function buildQuickFlexBubble(params: {
   const statusTextColor = params.statusTextColor || '#065F46';
 
   const footerContents: Record<string, any>[] = [];
-  if (params.extraPostback) {
+  if (params.extraPostback && params.rejectPostback) {
+    footerContents.push({
+      type: 'box',
+      layout: 'horizontal',
+      spacing: 'sm',
+      contents: [
+        {
+          type: 'button',
+          style: 'primary',
+          color: '#047857',
+          height: 'sm',
+          flex: 1,
+          action: {
+            type: 'postback',
+            label: params.extraPostback.label,
+            data: params.extraPostback.data,
+            displayText: params.extraPostback.displayText,
+          },
+        },
+        {
+          type: 'button',
+          style: 'primary',
+          color: '#B91C1C',
+          height: 'sm',
+          flex: 1,
+          action: {
+            type: 'postback',
+            label: params.rejectPostback.label,
+            data: params.rejectPostback.data,
+            displayText: params.rejectPostback.displayText,
+          },
+        },
+      ],
+    });
+  } else if (params.extraPostback) {
     footerContents.push({
       type: 'button',
       style: 'primary',
@@ -1200,7 +1307,7 @@ export async function processLineWebhookEvent(params: {
 
     if (!userId) continue;
 
-    // 1. Self-link via chat text message containing Employee Code (e.g. SAT0009)
+    // 1. Self-link via chat text message containing Employee Code (e.g. SAT0009, SAT0214)
     if (event.type === 'message' && event.message?.type === 'text') {
       const text = String(event.message.text || '').trim();
       const match = text.match(/\b(SAT[A-Z0-9]{2,12})\b/i);
@@ -1218,43 +1325,64 @@ export async function processLineWebhookEvent(params: {
         }
         const lineProfile = await fetchBotUserProfile(userId);
         const nowIso = new Date().toISOString();
-        await fsPatchDoc(
-          `employees/${empNo}`,
-          {
-            lineUserId: userId,
-            lineDisplayName: lineProfile.displayName,
-            linePictureUrl: lineProfile.pictureUrl,
-            lineLinkedAt: nowIso,
-          },
-          ['lineUserId', 'lineDisplayName', 'linePictureUrl', 'lineLinkedAt']
-        );
-
-        const empUid = `emp:${empNo}`;
-        const existingUser = await fsGetDoc(`users/${empUid}`).catch(() => null);
         const deptLabel = empDoc.data.division
           ? `${empDoc.data.department} (${empDoc.data.division})`
           : String(empDoc.data.department || 'ทั่วไป');
+        const corporateEmail =
+          SERVER_CORPORATE_EMAILS[empNo] ||
+          (typeof empDoc.data.email === 'string' && !empDoc.data.email.endsWith('.local')
+            ? empDoc.data.email
+            : '') ||
+          `${empNo.toLowerCase()}@suminoaapico.local`;
+        const resolvedRole = resolveRoleServer(
+          empDoc.data.position,
+          empDoc.data.role,
+          deptLabel,
+          empNo,
+          corporateEmail
+        );
+
+        const empPatch: Record<string, any> = {
+          role: resolvedRole,
+          lineUserId: userId,
+          lineDisplayName: lineProfile.displayName,
+          linePictureUrl: lineProfile.pictureUrl,
+          lineLinkedAt: nowIso,
+        };
+        const empMask = ['role', 'lineUserId', 'lineDisplayName', 'linePictureUrl', 'lineLinkedAt'];
+        if (!corporateEmail.endsWith('.local')) {
+          empPatch.email = corporateEmail;
+          empMask.push('email');
+        }
+        await fsPatchDoc(`employees/${empNo}`, empPatch, empMask);
+
+        const empUid = `emp:${empNo}`;
+        const existingUser = await fsGetDoc(`users/${empUid}`).catch(() => null);
 
         if (existingUser) {
           await fsPatchDoc(
             `users/${empUid}`,
             {
+              role: resolvedRole,
+              email: existingUser.data?.email && !String(existingUser.data.email).endsWith('.local')
+                ? existingUser.data.email
+                : corporateEmail,
               lineUserId: userId,
               lineDisplayName: lineProfile.displayName,
               linePictureUrl: lineProfile.pictureUrl,
               lineLinkedAt: nowIso,
             },
-            ['lineUserId', 'lineDisplayName', 'linePictureUrl', 'lineLinkedAt']
+            ['role', 'email', 'lineUserId', 'lineDisplayName', 'linePictureUrl', 'lineLinkedAt']
           );
         } else {
           await fsPatchDoc(`users/${empUid}`, {
             uid: empUid,
             name: String(empDoc.data.nameTh || empNo),
-            email: `${empNo.toLowerCase()}@suminoaapico.local`,
+            email: corporateEmail,
             employeeCode: empNo,
             position: String(empDoc.data.position || ''),
             department: deptLabel,
-            role: String(empDoc.data.role || 'employee'),
+            role: resolvedRole,
             lineUserId: userId,
             lineDisplayName: lineProfile.displayName,
             linePictureUrl: lineProfile.pictureUrl,
@@ -1263,15 +1391,32 @@ export async function processLineWebhookEvent(params: {
           });
         }
 
+        // Sync any Google/Microsoft Auth docs in users sharing employeeCode == empNo
+        const matchedUsers = await fsRunQuery('users', 'employeeCode', empNo).catch(() => []);
+        for (const mu of matchedUsers) {
+          if (mu.id === empUid) continue;
+          await fsPatchDoc(
+            `users/${mu.id}`,
+            {
+              role: mu.data?.role === 'admin' ? 'admin' : resolvedRole,
+              lineUserId: userId,
+              lineDisplayName: lineProfile.displayName,
+              linePictureUrl: lineProfile.pictureUrl,
+              lineLinkedAt: nowIso,
+            },
+            ['role', 'lineUserId', 'lineDisplayName', 'linePictureUrl', 'lineLinkedAt']
+          ).catch(() => {});
+        }
+
         const confirmFlex = buildQuickFlexBubble({
           headerBg: '#047857',
           badgeText: 'ผูกบัญชีสำเร็จ',
-          headerTitle: 'เชื่อมต่อ LINE กับบัญชีพนักงานแล้ว',
+          headerTitle: 'เชื่อมต่อ LINE ส่วนตัวสำเร็จแล้ว',
           subtitle: `${empDoc.data.nameTh} (${empNo})`,
           rows: [
-            ['ตำแหน่ง', String(empDoc.data.position || '-')],
+            ['ตำแหน่ง / สิทธิ์', `${String(empDoc.data.position || '-')} (${resolvedRole})`],
             ['แผนก', deptLabel],
-            ['บัญชี LINE', lineProfile.displayName],
+            ['บัญชี LINE', `${lineProfile.displayName} (${userId.slice(0, 10)}...)`],
           ],
           buttonLabel: 'เปิดระบบ DocFlow',
           buttonUri: APP_PUBLIC_URL,
@@ -1281,47 +1426,67 @@ export async function processLineWebhookEvent(params: {
       continue;
     }
 
-    // 2. Direct One-Tap Approval via LINE Flex Postback
+    // 2. Direct One-Tap Approve / Reject via LINE Flex Postback
     if (event.type === 'postback' && typeof event.postback?.data === 'string') {
       const pb = new URLSearchParams(event.postback.data);
       const action = pb.get('action');
       const requestId = pb.get('requestId') || '';
       const expectedStep = pb.get('step') || '';
 
-      if (action !== 'approve' || !requestId) continue;
+      if ((action !== 'approve' && action !== 'reject') || !requestId) continue;
 
       const usersMatched = await fsRunQuery('users', 'lineUserId', userId);
+      const empsMatched = await fsRunQuery('employees', 'lineUserId', userId);
       let actor = usersMatched[0]?.data || null;
-      let actorEmp: Record<string, any> | null = null;
-      if (!actor) {
-        const empsMatched = await fsRunQuery('employees', 'lineUserId', userId);
-        actorEmp = empsMatched[0]?.data || null;
-        if (actorEmp?.empNo) {
-          const empUserDoc = await fsGetDoc(`users/emp:${actorEmp.empNo}`).catch(
-            () => null
-          );
-          actor = empUserDoc?.data || {
-            uid: `emp:${actorEmp.empNo}`,
-            name: actorEmp.nameTh,
-            employeeCode: actorEmp.empNo,
-            position: actorEmp.position,
-            department: actorEmp.division
-              ? `${actorEmp.department} (${actorEmp.division})`
-              : actorEmp.department,
-            role: actorEmp.role || 'employee',
-            signatureUrl: null,
-          };
-        }
+      const actorEmp = empsMatched[0]?.data || null;
+
+      if (!actor && actorEmp?.empNo) {
+        const empUserDoc = await fsGetDoc(`users/emp:${actorEmp.empNo}`).catch(
+          () => null
+        );
+        actor = empUserDoc?.data || {
+          uid: `emp:${actorEmp.empNo}`,
+          name: actorEmp.nameTh,
+          employeeCode: actorEmp.empNo,
+          position: actorEmp.position,
+          department: actorEmp.division
+            ? `${actorEmp.department} (${actorEmp.division})`
+            : actorEmp.department,
+          role: actorEmp.role || 'employee',
+          email: actorEmp.email || null,
+          signatureUrl: null,
+        };
       }
 
       if (!actor) {
         await replyLineMessage(replyToken, [
           {
             type: 'text',
-            text: `บัญชี LINE นี้ยังไม่ได้ผูกกับรหัสพนักงาน\nกรุณาพิมพ์รหัสพนักงาน (เช่น SAT0011) ส่งมาในแชทนี้ หรือเข้าสู่ระบบด้วย LINE ที่ ${APP_PUBLIC_URL}`,
+            text: `บัญชี LINE นี้ยังไม่ได้ผูกกับรหัสพนักงาน\nกรุณาพิมพ์รหัสพนักงาน (เช่น SAT0009, SAT0011, SAT0214) ส่งมาในแชทนี้ หรือเข้าสู่ระบบที่ ${APP_PUBLIC_URL}`,
           },
         ]);
         continue;
+      }
+
+      const actorEmpCode = String(actor.employeeCode || actorEmp?.empNo || '')
+        .trim()
+        .toUpperCase();
+      const actorDept =
+        actor.department ||
+        (actorEmp?.division
+          ? `${actorEmp.department} (${actorEmp.division})`
+          : actorEmp?.department || '');
+      const actorRole = resolveRoleServer(
+        actor.position || actorEmp?.position,
+        actor.role || actorEmp?.role,
+        actorDept,
+        actorEmpCode,
+        actor.email || actorEmp?.email
+      );
+      let actorSig = actor.signatureUrl || null;
+      if (!actorSig && actorEmpCode) {
+        const empUserDoc = await fsGetDoc(`users/emp:${actorEmpCode}`).catch(() => null);
+        actorSig = empUserDoc?.data?.signatureUrl || null;
       }
 
       const reqDoc = await fsGetDoc(`requests/${requestId}`).catch(() => null);
@@ -1344,37 +1509,54 @@ export async function processLineWebhookEvent(params: {
 
       const isItRequest = req.formType === 'F-GA-007';
       const isFingerScanRequest = req.formType === 'F-HR-011';
-      const isAdmin = actor.role === 'admin';
+      const isAdmin = actorRole === 'admin';
+      const isHr = isHrUserServer({ ...actor, role: actorRole, employeeCode: actorEmpCode, department: actorDept });
+      const isIt = isItUserServer({ ...actor, employeeCode: actorEmpCode });
       const sameDept = samePrimaryDepartmentServer(
-        actor.department,
+        actorDept,
         req.requesterDepartment
       );
+      const isMgmtExec = samePrimaryDepartmentServer(actorDept, 'Management');
+
       const canAct =
         (req.status === 'pending_dept_head' &&
-          (isAdmin || (actor.role === 'dept_head' && sameDept))) ||
+          (isAdmin || ((actorRole === 'dept_head' || actorRole === 'manager') && sameDept))) ||
         (req.status === 'pending_hr' &&
-          (isAdmin || isHrUserServer(actor) || (isItRequest && isItUserServer(actor)))) ||
+          (isAdmin || isHr || (isItRequest && isIt))) ||
         (req.status === 'pending_manager' &&
-          (isAdmin || (actor.role === 'manager' && sameDept)));
+          (isAdmin ||
+            (actorRole === 'manager' && (sameDept || isMgmtExec)) ||
+            (actorRole === 'dept_head' && sameDept)));
 
       if (!canAct) {
         await replyLineMessage(replyToken, [
           {
             type: 'text',
-            text: `คุณ (${actor.name}) ไม่มีสิทธิ์อนุมัติเอกสาร ${req.docNumber} ในขั้นตอนนี้`,
+            text: `คุณ (${actor.name} · ${actorRole}) ไม่มีสิทธิ์พิจารณาเอกสาร ${req.docNumber} ในขั้นตอน ${req.status}`,
           },
         ]);
         continue;
       }
 
       const nowIso = new Date().toISOString();
-      const actorSig = actor.signatureUrl || null;
       let patch: Record<string, any> = {};
       let logAction = 'approved_dept_head';
-      let logRole = String(actor.role || 'employee');
+      let logRole = actorRole;
+      let logComment = 'อนุมัติเอกสารโดยตรงผ่าน LINE Flex';
       let nextStatusLabel = '';
 
-      if (req.status === 'pending_dept_head') {
+      if (action === 'reject') {
+        patch = {
+          status: 'rejected',
+          rejectedBy: String(actor.name || ''),
+          rejectedReason: 'ไม่อนุมัติโดยตรงผ่าน LINE Flex',
+          rejectedAt: nowIso,
+          updatedAt: nowIso,
+        };
+        logAction = 'rejected';
+        logComment = 'ไม่อนุมัติโดยตรงผ่าน LINE Flex';
+        nextStatusLabel = `ไม่อนุมัติโดย ${String(actor.name || '')}`;
+      } else if (req.status === 'pending_dept_head') {
         const nextStatus = isFingerScanRequest ? 'approved' : 'pending_hr';
         nextStatusLabel = isFingerScanRequest
           ? 'อนุมัติเรียบร้อยแล้ว (ครบ 2 ขั้นตอน)'
@@ -1390,7 +1572,7 @@ export async function processLineWebhookEvent(params: {
           updatedAt: nowIso,
         };
         logAction = 'approved_dept_head';
-        logRole = 'dept_head';
+        logRole = actorRole === 'manager' ? 'manager' : 'dept_head';
       } else if (req.status === 'pending_hr') {
         const nextStatus = isItRequest ? 'approved' : 'pending_manager';
         nextStatusLabel = isItRequest
@@ -1405,7 +1587,7 @@ export async function processLineWebhookEvent(params: {
           updatedAt: nowIso,
         };
         logAction = 'approved_hr';
-        logRole = isItUserServer(actor) && !isHrUserServer(actor) ? 'เจ้าหน้าที่ IT (SAT0417)' : 'hr';
+        logRole = isIt && !isHr ? 'เจ้าหน้าที่ IT (SAT0417)' : 'hr';
       } else {
         nextStatusLabel = 'อนุมัติเรียบร้อยแล้ว';
         patch = {
@@ -1433,7 +1615,7 @@ export async function processLineWebhookEvent(params: {
         actorName: String(actor.name || ''),
         actorRole: logRole.slice(0, 40),
         action: logAction,
-        comment: 'อนุมัติเอกสารโดยตรงผ่าน LINE Flex',
+        comment: logComment,
         signatureUrl: actorSig,
         createdAt: nowIso,
       });
@@ -1444,7 +1626,9 @@ export async function processLineWebhookEvent(params: {
       const approveUrl = `${detailUrl}&lineAction=approve`;
 
       const replyStatusColors =
-        patch.status === 'approved'
+        patch.status === 'rejected'
+          ? { statusColor: '#B91C1C', statusBg: '#FEE2E2', statusTextColor: '#991B1B' }
+          : patch.status === 'approved'
           ? { statusColor: '#047857', statusBg: '#D1FAE5', statusTextColor: '#065F46' }
           : patch.status === 'pending_manager'
           ? { statusColor: '#7C3AED', statusBg: '#EDE9FE', statusTextColor: '#5B21B6' }
@@ -1453,12 +1637,15 @@ export async function processLineWebhookEvent(params: {
       const replyFlex = buildQuickFlexBubble({
         formType: String(req.formType || ''),
         ...replyStatusColors,
-        badgeText: 'อนุมัติผ่าน LINE สำเร็จ',
-        headerTitle: `อนุมัติ ${req.docNumber} เรียบร้อยแล้ว`,
+        badgeText: action === 'reject' ? 'ไม่อนุมัติผ่าน LINE' : 'อนุมัติผ่าน LINE สำเร็จ',
+        headerTitle:
+          action === 'reject'
+            ? `บันทึกไม่อนุมัติ ${req.docNumber} แล้ว`
+            : `อนุมัติ ${req.docNumber} เรียบร้อยแล้ว`,
         subtitle: `แบบฟอร์ม ${req.formType} · ${req.requesterName}`,
         statusSummary: nextStatusLabel,
         rows: [
-          ['ผู้อนุมัติ', String(actor.name || '')],
+          ['ผู้ดำเนินการ', String(actor.name || '')],
           ['ผู้ยื่นคำร้อง', String(req.requesterName || '')],
           ['ลายเซ็นที่แนบ', actorSig ? 'ใช้ลายเซ็นที่จำไว้ใน Firestore' : 'ไม่มีรูปลายเซ็นในโปรไฟล์'],
         ],
@@ -1467,40 +1654,107 @@ export async function processLineWebhookEvent(params: {
       });
       await replyLineMessage(replyToken, [replyFlex]);
 
-      // Notify next workflow step recipients privately via LINE Push
+      // Notify next workflow step recipients privately via LINE Push (merge employees + users)
       const nextStatus = String(patch.status);
-      const allEmps = await fsListCollection('employees').catch(() => []);
-      const nextTargets: string[] = [];
+      const [allEmps, allUsers] = await Promise.all([
+        fsListCollection('employees').catch(() => []),
+        fsListCollection('users').catch(() => []),
+      ]);
 
+      const candidateMap = new Map<string, Record<string, any>>();
       for (const e of allEmps) {
         const d = e.data;
-        const targetLineId = String(d.lineUserId || '').trim();
-        if (!targetLineId || targetLineId === userId) continue;
-        const empDept = d.division ? `${d.department} (${d.division})` : d.department;
-        if (
-          nextStatus === 'pending_hr' &&
-          (isHrUserServer({ ...d, department: empDept }) ||
-            (isItRequest && isItUserServer({ ...d, empNo: d.empNo })))
-        ) {
-          nextTargets.push(targetLineId);
-        } else if (
-          nextStatus === 'pending_manager' &&
-          d.role === 'manager' &&
-          samePrimaryDepartmentServer(empDept, req.requesterDepartment)
-        ) {
-          nextTargets.push(targetLineId);
-        } else if (
-          nextStatus === 'approved' &&
-          (String(d.empNo || '').toUpperCase() ===
-            String(req.requesterEmployeeCode || '').toUpperCase() ||
-            `emp:${String(d.empNo || '').toUpperCase()}` === req.requesterUid)
-        ) {
-          nextTargets.push(targetLineId);
+        const lineId = String(d.lineUserId || '').trim();
+        if (!lineId) continue;
+        const empNo = String(d.empNo || e.id).trim().toUpperCase();
+        const dept = d.division ? `${d.department} (${d.division})` : String(d.department || '');
+        candidateMap.set(`emp:${empNo}`, {
+          uid: `emp:${empNo}`,
+          empNo,
+          name: String(d.nameTh || empNo),
+          department: dept,
+          position: String(d.position || ''),
+          email: d.email || '',
+          role: resolveRoleServer(d.position, d.role, dept, empNo, d.email),
+          lineUserId: lineId,
+        });
+      }
+      for (const u of allUsers) {
+        const d = u.data;
+        const lineId = String(d.lineUserId || '').trim();
+        if (!lineId) continue;
+        const empNo = String(d.employeeCode || '').trim().toUpperCase();
+        const uid = String(d.uid || u.id);
+        const dept = String(d.department || '');
+        const key = empNo ? `emp:${empNo}` : uid;
+        candidateMap.set(key, {
+          uid,
+          empNo,
+          name: String(d.name || empNo || uid),
+          department: dept,
+          position: String(d.position || ''),
+          email: d.email || '',
+          role: resolveRoleServer(d.position, d.role, dept, empNo, d.email),
+          lineUserId: lineId,
+        });
+      }
+
+      const candidates = Array.from(candidateMap.values()).filter(
+        (c) => c.lineUserId && c.lineUserId !== userId
+      );
+      const nextTargetSet = new Set<string>();
+
+      if (nextStatus === 'pending_hr') {
+        for (const c of candidates) {
+          if (isHrUserServer(c) || (isItRequest && isItUserServer(c))) {
+            nextTargetSet.add(c.lineUserId);
+          }
+        }
+      } else if (nextStatus === 'pending_manager') {
+        const sameDeptMgrs = candidates.filter(
+          (c) =>
+            c.role === 'manager' &&
+            samePrimaryDepartmentServer(c.department, req.requesterDepartment)
+        );
+        const mgmtExecs = candidates.filter(
+          (c) =>
+            samePrimaryDepartmentServer(c.department, 'Management') &&
+            (c.role === 'admin' || c.role === 'manager')
+        );
+        if (sameDeptMgrs.length > 0) {
+          for (const c of [...sameDeptMgrs, ...mgmtExecs]) nextTargetSet.add(c.lineUserId);
+        } else {
+          const sameDeptHeads = candidates.filter(
+            (c) =>
+              c.role === 'dept_head' &&
+              samePrimaryDepartmentServer(c.department, req.requesterDepartment)
+          );
+          for (const c of [...sameDeptHeads, ...mgmtExecs]) nextTargetSet.add(c.lineUserId);
+        }
+      } else if (nextStatus === 'approved' || nextStatus === 'rejected') {
+        const reqEmpCode = String(req.requesterEmployeeCode || '').trim().toUpperCase();
+        for (const c of candidates) {
+          if (
+            c.uid === req.requesterUid ||
+            (reqEmpCode && c.empNo === reqEmpCode)
+          ) {
+            nextTargetSet.add(c.lineUserId);
+          }
         }
       }
 
+      if (nextTargetSet.size === 0 && nextStatus.startsWith('pending_')) {
+        for (const c of candidates) {
+          if (c.role === 'admin') nextTargetSet.add(c.lineUserId);
+        }
+      }
+
+      const nextTargets = Array.from(nextTargetSet);
+
       const nextStatusColors =
-        nextStatus === 'approved'
+        nextStatus === 'rejected'
+          ? { statusColor: '#B91C1C', statusBg: '#FEE2E2', statusTextColor: '#991B1B' }
+          : nextStatus === 'approved'
           ? { statusColor: '#047857', statusBg: '#D1FAE5', statusTextColor: '#065F46' }
           : nextStatus === 'pending_manager'
           ? { statusColor: '#7C3AED', statusBg: '#EDE9FE', statusTextColor: '#5B21B6' }
@@ -1510,13 +1764,17 @@ export async function processLineWebhookEvent(params: {
         formType: String(req.formType || ''),
         ...nextStatusColors,
         badgeText:
-          nextStatus === 'approved'
+          nextStatus === 'rejected'
+            ? 'ไม่อนุมัติ'
+            : nextStatus === 'approved'
             ? 'อนุมัติสมบูรณ์'
             : nextStatus === 'pending_manager'
             ? 'รอผู้บริหารอนุมัติ'
             : 'รอ HR / บัญชี',
         headerTitle:
-          nextStatus === 'approved'
+          nextStatus === 'rejected'
+            ? 'เอกสารถูกไม่อนุมัติ / ส่งกลับ'
+            : nextStatus === 'approved'
             ? 'เอกสารได้รับการอนุมัติเรียบร้อยแล้ว'
             : 'มีเอกสารรอพิจารณาขั้นตอนถัดไป',
         subtitle: `เลขที่ ${req.docNumber} · ${req.formType}`,
@@ -1524,11 +1782,11 @@ export async function processLineWebhookEvent(params: {
         rows: [
           ['ผู้ยื่นคำร้อง', String(req.requesterName || '')],
           ['แผนก', String(req.requesterDepartment || '')],
-          ['ผู้อนุมัติก่อนหน้า', String(actor.name || '')],
+          ['ผู้ดำเนินการล่าสุด', String(actor.name || '')],
         ],
         buttonLabel:
-          nextStatus === 'approved' ? 'ดูรายละเอียดเอกสาร' : 'พิจารณาบนเว็บ',
-        buttonUri: nextStatus === 'approved' ? detailUrl : approveUrl,
+          nextStatus.startsWith('pending_') ? 'พิจารณาบนเว็บ' : 'ดูรายละเอียดเอกสาร',
+        buttonUri: nextStatus.startsWith('pending_') ? approveUrl : detailUrl,
         extraPostback:
           nextStatus.startsWith('pending_')
             ? {
@@ -1537,6 +1795,16 @@ export async function processLineWebhookEvent(params: {
                   requestId
                 )}&step=${encodeURIComponent(nextStatus)}`,
                 displayText: `ยืนยันอนุมัติเอกสาร ${req.docNumber}`,
+              }
+            : undefined,
+        rejectPostback:
+          nextStatus.startsWith('pending_')
+            ? {
+                label: 'ไม่อนุมัติ',
+                data: `action=reject&requestId=${encodeURIComponent(
+                  requestId
+                )}&step=${encodeURIComponent(nextStatus)}`,
+                displayText: `ไม่อนุมัติเอกสาร ${req.docNumber}`,
               }
             : undefined,
       });

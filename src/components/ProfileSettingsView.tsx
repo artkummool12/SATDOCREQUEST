@@ -8,13 +8,28 @@ import {
   Link2,
   Unlink,
   PenTool,
+  Copy,
+  Check,
+  ExternalLink,
+  RefreshCw,
+  Settings,
+  Database,
+  AlertCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
   getAllUsers,
+  getLineSettingsFromFirestore,
   listEmployees,
+  saveLineSettingsToFirestore,
   updateUserProfile,
 } from '../lib/firestore-db';
+import {
+  LINE_OA_ADD_URL,
+  LINE_OA_ID,
+  fetchLineBridgeStatus,
+  type LineBridgeStatus,
+} from '../lib/line-flex';
 import {
   fetchLineLoginAuthUrl,
   getDisplayCallbackUrls,
@@ -27,8 +42,13 @@ import {
   type EmployeeDirectoryRecord,
   type UserRole,
 } from '../types/document';
-import { resolveRoleFromPosition } from '../lib/roles';
+import { isSuperAdminIdentity, resolveRoleFromPosition } from '../lib/roles';
 import { SignaturePad } from './SignaturePad';
+
+const FIREBASE_CONSOLE_DATA_URL =
+  'https://console.firebase.google.com/project/yielding-toolbox-tn50x/firestore/databases/ai-studio-docflowth-784042cf-3a81-42bc-a036-63d4a464cbc1/data';
+const NETLIFY_WEBHOOK_URL =
+  'https://sat-docummentrequest.netlify.app/api/line/webhook';
 
 export const ProfileSettingsView: React.FC = () => {
   const {
@@ -55,9 +75,21 @@ export const ProfileSettingsView: React.FC = () => {
   const [lineConfigMissing, setLineConfigMissing] = useState(false);
   const [serverRedirectUri, setServerRedirectUri] = useState<string | null>(null);
   const [preloadedLineUrl, setPreloadedLineUrl] = useState<string | null>(null);
+  const [copiedOaId, setCopiedOaId] = useState(false);
 
   const [allUsers, setAllUsers] = useState<AppUser[]>([]);
   const [directory, setDirectory] = useState<EmployeeDirectoryRecord[]>([]);
+
+  // Admin System & LINE OA Settings
+  const canManageAdminSettings = isSuperAdminIdentity(dbUser);
+  const [lineStatus, setLineStatus] = useState<LineBridgeStatus | null>(null);
+  const [loadingLineStatus, setLoadingLineStatus] = useState(false);
+  const [defaultGroupIdInput, setDefaultGroupIdInput] = useState(
+    'Ce8c68bd4b75de7ae6d7bec66bc64c541'
+  );
+  const [notifyGroupOnEvents, setNotifyGroupOnEvents] = useState(true);
+  const [savingAdminSettings, setSavingAdminSettings] = useState(false);
+  const [adminSettingsNotice, setAdminSettingsNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (dbUser) {
@@ -79,6 +111,27 @@ export const ProfileSettingsView: React.FC = () => {
     }
   };
 
+  const loadAdminLineDiagnostics = async () => {
+    setLoadingLineStatus(true);
+    try {
+      const [status, savedCfg] = await Promise.all([
+        fetchLineBridgeStatus(),
+        getLineSettingsFromFirestore(),
+      ]);
+      setLineStatus(status);
+      setDefaultGroupIdInput(
+        savedCfg.defaultGroupId ||
+          status.defaultGroupId ||
+          'Ce8c68bd4b75de7ae6d7bec66bc64c541'
+      );
+      setNotifyGroupOnEvents(savedCfg.notifyGroupOnEvents);
+    } catch {
+      // ignore diagnostics error
+    } finally {
+      setLoadingLineStatus(false);
+    }
+  };
+
   useEffect(() => {
     loadUsers();
     listEmployees()
@@ -93,6 +146,12 @@ export const ProfileSettingsView: React.FC = () => {
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (canManageAdminSettings) {
+      void loadAdminLineDiagnostics();
+    }
+  }, [canManageAdminSettings]);
 
   useEffect(() => {
     const onMessage = async (event: MessageEvent) => {
@@ -120,6 +179,16 @@ export const ProfileSettingsView: React.FC = () => {
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [linkLineToCurrentUser]);
+
+  const handleCopyOaId = async () => {
+    try {
+      await navigator.clipboard.writeText(LINE_OA_ID);
+      setCopiedOaId(true);
+      window.setTimeout(() => setCopiedOaId(false), 2000);
+    } catch {
+      // fallback ignore
+    }
+  };
 
   const handleConnectLine = async () => {
     setError(null);
@@ -152,7 +221,6 @@ export const ProfileSettingsView: React.FC = () => {
           setLineConnecting(false);
         }
       }, 500);
-      // Refresh single-use state URL for next click
       fetchLineLoginAuthUrl()
         .then((nextRes) => {
           if (nextRes.configured && nextRes.url) setPreloadedLineUrl(nextRes.url);
@@ -215,19 +283,48 @@ export const ProfileSettingsView: React.FC = () => {
     }
   };
 
+  const handleSaveAdminLineSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingAdminSettings(true);
+    setAdminSettingsNotice(null);
+    setError(null);
+    try {
+      await saveLineSettingsToFirestore({
+        defaultGroupId: defaultGroupIdInput.trim(),
+        notifyGroupOnEvents,
+      });
+      setAdminSettingsNotice(
+        'บันทึกการตั้งค่ากลุ่ม LINE และสถานะการแจ้งเตือนลง Firebase เรียบร้อยแล้ว'
+      );
+      await loadAdminLineDiagnostics();
+    } catch (err: any) {
+      setError(err?.message || 'ไม่สามารถบันทึกการตั้งค่า LINE ได้');
+    } finally {
+      setSavingAdminSettings(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <form
         onSubmit={handleSaveProfile}
         className="border border-slate-200 bg-white rounded-lg p-6 space-y-5"
       >
-        <div className="border-b border-slate-100 pb-3">
-          <h2 className="text-base font-bold text-slate-900">
-            ข้อมูลพนักงานและลายเซ็นมาตรฐาน
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            ข้อมูลนี้จะถูกกรอกอัตโนมัติลงในแบบฟอร์มเอกสารทั้ง 8 ประเภทเมื่อคุณยื่นคำร้อง
-          </p>
+        <div className="border-b border-slate-100 pb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              ข้อมูลพนักงานและลายเซ็นมาตรฐาน
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              ข้อมูลนี้จะถูกกรอกอัตโนมัติลงในแบบฟอร์มเอกสารทั้ง 8 ประเภทเมื่อคุณยื่นคำร้อง
+            </p>
+          </div>
+          {canManageAdminSettings && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-900 bg-blue-50 border border-blue-200 px-3 py-1 rounded-md">
+              <Shield className="w-3.5 h-3.5" />
+              <span>สิทธิ์ผู้ดูแลระบบสูงสุด (Admin: {employeeCode || dbUser?.employeeCode})</span>
+            </span>
+          )}
         </div>
 
         {directory.length > 0 && (
@@ -248,7 +345,11 @@ export const ProfileSettingsView: React.FC = () => {
                   setPosition(emp.position);
                   setDepartment(deptLabel);
                   setRole(
-                    resolveRoleFromPosition(emp.position, emp.role, deptLabel)
+                    resolveRoleFromPosition(emp.position, emp.role, deptLabel, {
+                      employeeCode: emp.empNo,
+                      empNo: emp.empNo,
+                      email: emp.email,
+                    })
                   );
                 } else {
                   setEmployeeCode(e.target.value);
@@ -281,7 +382,7 @@ export const ProfileSettingsView: React.FC = () => {
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              รูปแบบบัญชีที่เข้าสู่ระบบ
+              อีเมล / รูปแบบบัญชีที่เข้าสู่ระบบ
             </label>
             <input
               type="text"
@@ -316,7 +417,11 @@ export const ProfileSettingsView: React.FC = () => {
               onChange={(e) => {
                 const nextPos = e.target.value;
                 setPosition(nextPos);
-                const autoRole = resolveRoleFromPosition(nextPos, role);
+                const autoRole = resolveRoleFromPosition(nextPos, role, department, {
+                  uid: dbUser?.uid,
+                  employeeCode,
+                  email: dbUser?.email,
+                });
                 if (autoRole === 'admin' || autoRole === 'dept_head') {
                   setRole(autoRole);
                 }
@@ -420,7 +525,7 @@ export const ProfileSettingsView: React.FC = () => {
               <span>การเชื่อมต่อ LINE ส่วนตัว (สำหรับแจ้งเตือนตรงตาม Flow & อนุมัติผ่าน LINE)</span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              เมื่อเชื่อมต่อบัญชี LINE กับรหัสพนักงานแล้ว ระบบจะส่งการ์ดแจ้งเตือนส่วนตัวตรงถึงผู้เกี่ยวข้องตามขั้นตอน หรือกดอนุมัติผ่านแชท LINE ได้ทันที
+              กรุณาแอดเพื่อน LINE OA <span className="font-mono font-bold text-emerald-800">{LINE_OA_ID}</span> เพื่อรับแจ้งเตือนสถานะและติดตามเอกสารที่ขอดำเนินการ
             </p>
           </div>
           <span
@@ -430,6 +535,45 @@ export const ProfileSettingsView: React.FC = () => {
           >
             {dbUser?.lineUserId ? 'เชื่อมต่อ LINE แล้ว' : 'ยังไม่ได้เชื่อมต่อ'}
           </span>
+        </div>
+
+        {/* Highlighted Add Friend @529vhijd Banner */}
+        <div className="border border-emerald-200 bg-emerald-50/70 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1 text-xs">
+            <div className="font-bold text-emerald-950">
+              แอดไลน์ทางการระบบอนุมัติเอกสาร ({LINE_OA_ID}) เพื่อติดตามเอกสารที่ขอดำเนินการ
+            </div>
+            <div className="text-emerald-800">
+              หลังแอดไลน์แล้ว ให้พิมพ์รหัสพนักงานของคุณ (เช่น{' '}
+              <span className="font-mono font-bold">
+                {employeeCode || 'SAT0417'}
+              </span>
+              ) ส่งในแชทหรือกดปุ่มเชื่อมต่อด้านล่าง
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleCopyOaId}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 rounded-lg hover:bg-emerald-50 transition-colors"
+            >
+              {copiedOaId ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedOaId ? 'คัดลอกแล้ว' : LINE_OA_ID}</span>
+            </button>
+            <a
+              href={LINE_OA_ADD_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#06C755] hover:bg-[#05b34c] rounded-lg transition-colors"
+            >
+              <span>แอดไลน์ {LINE_OA_ID}</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
         </div>
 
         {dbUser?.lineUserId ? (
@@ -491,7 +635,7 @@ export const ProfileSettingsView: React.FC = () => {
                 1. กดปุ่ม &ldquo;เชื่อมต่อ LINE ส่วนตัว&rdquo; เพื่อยืนยันบัญชี LINE Login หรือ
               </div>
               <div>
-                2. พิมพ์รหัสพนักงาน (เช่น <span className="font-mono font-bold">SAT0009</span>) ส่งเข้าแชท LINE OA ของบริษัทโดยตรง
+                2. แอดไลน์ <span className="font-mono font-bold">{LINE_OA_ID}</span> แล้วพิมพ์รหัสพนักงาน (เช่น <span className="font-mono font-bold">SAT0009</span>) ส่งเข้าแชทโดยตรง
               </div>
             </div>
             <button
@@ -532,8 +676,196 @@ export const ProfileSettingsView: React.FC = () => {
         )}
       </div>
 
+      {/* Admin System & LINE Group Settings (Only for Admin / SAT0417) */}
+      {canManageAdminSettings && (
+        <div className="border border-slate-200 bg-white rounded-lg p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Settings className="w-4 h-4 text-blue-900" />
+                <span>ตั้งค่าระบบและกลุ่ม LINE OA (สำหรับผู้ดูแลระบบ / Admin)</span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                ตรวจสอบสถานะบอท {LINE_OA_ID}, โควต้าการส่งข้อความ, Group ID เป้าหมาย และเชื่อมต่อฐานข้อมูล Firebase
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={loadingLineStatus}
+                onClick={loadAdminLineDiagnostics}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${loadingLineStatus ? 'animate-spin' : ''}`}
+                />
+                <span>รีเฟรชสถานะ LINE API</span>
+              </button>
+              <a
+                href={FIREBASE_CONSOLE_DATA_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100"
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span>เปิดฐานข้อมูล Firebase</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/50 space-y-1">
+              <div className="text-[11px] font-semibold text-slate-500 uppercase">
+                สถานะบอท LINE OA
+              </div>
+              <div className="text-sm font-bold text-slate-900">
+                {lineStatus?.botInfo?.displayName || 'ระบบอนุมัติเอกสาร'} ({LINE_OA_ID})
+              </div>
+              <div className="text-[11px] text-slate-600 font-mono break-all">
+                User ID: {lineStatus?.botInfo?.userId || 'U3d475f418c01f5a55fa6b573769e5400'}
+              </div>
+              <div
+                className={`text-xs font-semibold pt-1 ${
+                  lineStatus?.configured ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                {lineStatus?.configured
+                  ? 'เชื่อมต่อ Messaging API พร้อมส่ง Flex แล้ว'
+                  : 'ยังไม่ได้อ่านค่าสถานะจาก API หรือ Token ยังไม่พร้อม'}
+              </div>
+            </div>
+
+            <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/50 space-y-1">
+              <div className="text-[11px] font-semibold text-slate-500 uppercase">
+                โควต้าข้อความเดือนนี้
+              </div>
+              <div className="text-sm font-bold text-slate-900">
+                {typeof lineStatus?.quota?.totalUsage === 'number'
+                  ? `ใช้แล้ว ${lineStatus.quota.totalUsage.toLocaleString('th-TH')} ข้อความ`
+                  : 'กำลังตรวจสอบโควต้า...'}
+              </div>
+              <div className="text-xs text-slate-600">
+                {typeof lineStatus?.quota?.value === 'number'
+                  ? `ขีดจำกัดแพ็กเกจ: ${lineStatus.quota.value.toLocaleString('th-TH')} ข้อความ/เดือน`
+                  : 'ประเภทบัญชี: LINE Messaging API'}
+              </div>
+            </div>
+
+            <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/50 space-y-1">
+              <div className="text-[11px] font-semibold text-slate-500 uppercase">
+                Webhook URL สำหรับ LINE Developers
+              </div>
+              <div className="text-[11px] font-mono text-slate-800 break-all">
+                {NETLIFY_WEBHOOK_URL}
+              </div>
+              <div className="text-[11px] text-slate-500 pt-1">
+                ตั้งค่า Webhook นี้ใน LINE Developers Console เพื่อรับ Group ID อัตโนมัติเมื่อเชิญบอทเข้ากลุ่ม
+              </div>
+            </div>
+          </div>
+
+          {lineStatus?.groupChecks && lineStatus.groupChecks.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs font-bold text-slate-800">
+                ผลการตรวจสอบสิทธิ์บอทในกลุ่ม LINE ปลายทาง:
+              </div>
+              <div className="space-y-2">
+                {lineStatus.groupChecks.map((gc) => (
+                  <div
+                    key={gc.groupId}
+                    className={`border rounded-lg p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                      gc.ok
+                        ? 'border-emerald-200 bg-emerald-50/60 text-emerald-900'
+                        : 'border-amber-200 bg-amber-50/70 text-amber-900'
+                    }`}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="font-mono font-bold break-all">
+                        Group ID: {gc.groupId}
+                      </div>
+                      <div>
+                        {gc.ok
+                          ? `บอทอยู่ในกลุ่ม "${gc.groupName || 'กลุ่มไลน์องค์กร'}" พร้อมรับการแจ้งเตือน Flex`
+                          : `HTTP ${gc.status}: ${gc.error || 'บอทยังไม่ได้อยู่ในกลุ่ม หรือยังไม่ได้เปิด Allow bot to join group chats'}`}
+                      </div>
+                    </div>
+                    <span className="inline-flex items-center gap-1 font-bold shrink-0">
+                      {gc.ok ? (
+                        <>
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          <span>เชื่อมต่อกลุ่มแล้ว</span>
+                        </>
+                      ) : (
+                        <>
+                          <AlertCircle className="w-4 h-4 text-amber-600" />
+                          <span>รอเชิญบอทเข้ากลุ่ม</span>
+                        </>
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <form
+            onSubmit={handleSaveAdminLineSettings}
+            className="border-t border-slate-100 pt-4 space-y-4"
+          >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  LINE Group ID หลักสำหรับส่งแจ้งเตือนเอกสารองค์กร
+                </label>
+                <input
+                  type="text"
+                  value={defaultGroupIdInput}
+                  onChange={(e) => setDefaultGroupIdInput(e.target.value)}
+                  placeholder="เช่น Ce8c68bd4b75de7ae6d7bec66bc64c541"
+                  className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs font-mono focus:outline-none focus:border-blue-800"
+                />
+              </div>
+              <label className="flex items-center gap-2.5 border border-slate-200 rounded-lg px-3.5 py-2.5 cursor-pointer bg-slate-50/50">
+                <input
+                  type="checkbox"
+                  checked={notifyGroupOnEvents}
+                  onChange={(e) => setNotifyGroupOnEvents(e.target.checked)}
+                  className="accent-blue-900"
+                />
+                <span className="text-xs font-semibold text-slate-800">
+                  เปิดการส่ง LINE Flex แจ้งเตือนเข้ากลุ่มทุกขั้นตอนเอกสาร
+                </span>
+              </label>
+            </div>
+
+            {adminSettingsNotice && (
+              <div className="border border-emerald-200 bg-emerald-50 text-emerald-800 px-3.5 py-2.5 rounded-lg text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{adminSettingsNotice}</span>
+              </div>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingAdminSettings}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-900 rounded-lg hover:bg-blue-800 disabled:opacity-60 transition-colors"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>
+                  {savingAdminSettings
+                    ? 'กำลังบันทึก...'
+                    : 'บันทึกการตั้งค่าระบบ LINE'}
+                </span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Admin User Directory */}
-      {dbUser?.role === 'admin' && allUsers.length > 0 && (
+      {canManageAdminSettings && allUsers.length > 0 && (
         <div className="border border-slate-200 bg-white rounded-lg p-6 space-y-4">
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-blue-900" />
@@ -542,26 +874,49 @@ export const ProfileSettingsView: React.FC = () => {
             </h3>
           </div>
           <div className="overflow-x-auto border-t border-slate-200">
-            <table className="w-full min-w-[640px] text-left border-collapse text-sm">
+            <table className="w-full min-w-[860px] text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 bg-slate-50">
-                  <th className="py-2.5 px-3">ชื่อ-สกุล</th>
+                  <th className="py-2.5 px-3">รหัส</th>
+                  <th className="py-2.5 px-3">ชื่อ-สกุล / ตำแหน่ง</th>
                   <th className="py-2.5 px-3">อีเมล</th>
                   <th className="py-2.5 px-3">แผนก</th>
+                  <th className="py-2.5 px-3">LINE ส่วนตัว (LINE ID)</th>
                   <th className="py-2.5 px-3">บทบาท (Role)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {allUsers.map((u) => (
                   <tr key={u.uid}>
-                    <td className="py-2.5 px-3 font-medium text-slate-900">
-                      {u.name}
+                    <td className="py-2.5 px-3 font-mono text-xs font-semibold text-slate-700">
+                      {u.employeeCode || '-'}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="font-medium text-slate-900">{u.name}</div>
+                      {u.position && (
+                        <div className="text-[11px] text-slate-500">{u.position}</div>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-xs text-slate-600">
                       {u.email}
                     </td>
                     <td className="py-2.5 px-3 text-xs text-slate-600">
                       {u.department}
+                    </td>
+                    <td className="py-2.5 px-3 text-xs">
+                      {u.lineUserId ? (
+                        <div className="space-y-0.5">
+                          <div className="font-medium text-emerald-800 flex items-center gap-1">
+                            <MessageCircle className="w-3.5 h-3.5 text-[#06C755] shrink-0" />
+                            <span>{u.lineDisplayName || 'เชื่อมต่อแล้ว'}</span>
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-500">
+                            {u.lineUserId}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">ยังไม่ผูก LINE</span>
+                      )}
                     </td>
                     <td className="py-2.5 px-3">
                       <div className="inline-flex items-center gap-1.5">

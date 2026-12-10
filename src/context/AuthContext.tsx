@@ -244,14 +244,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         return;
       }
       // Fallback: if Google/Microsoft user has not bound employeeCode yet
-      const updated = await updateUserProfile(dbUser.uid, {});
-      setDbUser({
-        ...updated,
+      const updated = await updateUserProfile(dbUser.uid, {
         lineUserId: lineProfile.lineUserId,
         lineDisplayName: lineProfile.displayName,
         linePictureUrl: lineProfile.pictureUrl ?? null,
         lineLinkedAt: new Date().toISOString(),
       });
+      setDbUser(updated);
     },
     [dbUser]
   );

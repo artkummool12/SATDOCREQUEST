@@ -8,15 +8,22 @@ import {
   CheckCircle2,
   FileCode2,
   Users,
+  MessageCircle,
+  Edit3,
+  X,
+  Check,
+  AlertCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
+  adminUpdateEmployeeLineId,
   deleteEmployee,
   listEmployees,
   repairAndSyncDatabase,
   upsertEmployees,
 } from '../lib/firestore-db';
 import { generateEmployeesSqlScript } from '../lib/corporate-employees';
+import { LINE_OA_ID } from '../lib/line-flex';
 import {
   ROLE_LABELS,
   type EmployeeDirectoryRecord,
@@ -126,12 +133,22 @@ export const EmployeesView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState('all');
+  const [roleGroupFilter, setRoleGroupFilter] = useState<
+    'all' | 'approvers' | 'unlinked_approvers'
+  >('all');
 
   const [showImport, setShowImport] = useState(false);
   const [rawInput, setRawInput] = useState('');
   const [parseError, setParseError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const [editingLineEmp, setEditingLineEmp] =
+    useState<EmployeeDirectoryRecord | null>(null);
+  const [lineIdInput, setLineIdInput] = useState('');
+  const [lineNameInput, setLineNameInput] = useState('');
+  const [savingLineId, setSavingLineId] = useState(false);
+  const [lineEditError, setLineEditError] = useState<string | null>(null);
 
   const [showSingleAdd, setShowSingleAdd] = useState(false);
   const [singleForm, setSingleForm] = useState<ParsedEmployee>({
@@ -175,8 +192,54 @@ export const EmployeesView: React.FC = () => {
     return Array.from(set).sort();
   }, [employees]);
 
+  const approverEmployees = useMemo(() => {
+    const priorityRole = new Set(['hr', 'dept_head', 'manager', 'admin']);
+    return employees.filter((e) => {
+      const deptLabel = e.division
+        ? `${e.department} (${e.division})`
+        : e.department;
+      const role = resolveRoleFromPosition(e.position, e.role, deptLabel, {
+        employeeCode: e.empNo,
+        empNo: e.empNo,
+        email: e.email,
+      });
+      return priorityRole.has(role);
+    });
+  }, [employees]);
+
+  const linkedApproverCount = useMemo(
+    () => approverEmployees.filter((e) => Boolean(e.lineUserId)).length,
+    [approverEmployees]
+  );
+
   const filtered = useMemo(() => {
     return employees.filter((e) => {
+      const deptLabel = e.division
+        ? `${e.department} (${e.division})`
+        : e.department;
+      const resolvedRole = resolveRoleFromPosition(
+        e.position,
+        e.role,
+        deptLabel,
+        {
+          employeeCode: e.empNo,
+          empNo: e.empNo,
+          email: e.email,
+        }
+      );
+      if (
+        roleGroupFilter === 'approvers' &&
+        !['hr', 'dept_head', 'manager', 'admin'].includes(resolvedRole)
+      ) {
+        return false;
+      }
+      if (
+        roleGroupFilter === 'unlinked_approvers' &&
+        (!['hr', 'dept_head', 'manager', 'admin'].includes(resolvedRole) ||
+          Boolean(e.lineUserId))
+      ) {
+        return false;
+      }
       if (deptFilter !== 'all' && e.department !== deptFilter) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
@@ -186,12 +249,14 @@ export const EmployeesView: React.FC = () => {
           e.department.toLowerCase().includes(q) ||
           e.division.toLowerCase().includes(q) ||
           e.position.toLowerCase().includes(q) ||
-          String(e.email || '').toLowerCase().includes(q)
+          String(e.email || '').toLowerCase().includes(q) ||
+          String(e.lineUserId || '').toLowerCase().includes(q) ||
+          String(e.lineDisplayName || '').toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [employees, deptFilter, search]);
+  }, [employees, deptFilter, roleGroupFilter, search]);
 
   const parsedPreview = useMemo(() => {
     if (!rawInput.trim()) {
@@ -300,6 +365,63 @@ export const EmployeesView: React.FC = () => {
     }
   };
 
+  const handleOpenLineEditor = (emp: EmployeeDirectoryRecord) => {
+    setEditingLineEmp(emp);
+    setLineIdInput(emp.lineUserId || '');
+    setLineNameInput(emp.lineDisplayName || emp.nameTh || '');
+    setLineEditError(null);
+  };
+
+  const handleSaveLineId = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingLineEmp) return;
+    setSavingLineId(true);
+    setLineEditError(null);
+    setNotice(null);
+    try {
+      const trimmedId = lineIdInput.trim();
+      const updated = await adminUpdateEmployeeLineId(
+        editingLineEmp.empNo,
+        trimmedId || null,
+        lineNameInput.trim() || null
+      );
+      setNotice(
+        updated.lineUserId
+          ? `บันทึก LINE User ID (${updated.lineUserId}) ให้ ${updated.empNo} ${updated.nameTh} เรียบร้อยแล้ว`
+          : `ยกเลิกการผูก LINE User ID ของ ${updated.empNo} ${updated.nameTh} แล้ว`
+      );
+      setEditingLineEmp(null);
+      await loadEmployees();
+    } catch (err: any) {
+      setLineEditError(err?.message || 'ไม่สามารถบันทึก LINE User ID ได้');
+    } finally {
+      setSavingLineId(false);
+    }
+  };
+
+  const handleClearLineId = async () => {
+    if (!editingLineEmp) return;
+    setSavingLineId(true);
+    setLineEditError(null);
+    setNotice(null);
+    try {
+      const updated = await adminUpdateEmployeeLineId(
+        editingLineEmp.empNo,
+        null,
+        null
+      );
+      setNotice(
+        `ล้างข้อมูล LINE User ID ของ ${updated.empNo} ${updated.nameTh} เรียบร้อยแล้ว`
+      );
+      setEditingLineEmp(null);
+      await loadEmployees();
+    } catch (err: any) {
+      setLineEditError(err?.message || 'ไม่สามารถล้าง LINE User ID ได้');
+    } finally {
+      setSavingLineId(false);
+    }
+  };
+
   const handleExportJson = () => {
     const payload = employees.map((e) => ({
       emp_no: e.empNo,
@@ -309,6 +431,8 @@ export const EmployeesView: React.FC = () => {
       position: e.position,
       role: e.role,
       email: e.email || null,
+      line_user_id: e.lineUserId || null,
+      line_display_name: e.lineDisplayName || null,
     }));
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json;charset=utf-8',
@@ -439,6 +563,169 @@ export const EmployeesView: React.FC = () => {
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{notice}</span>
         </div>
+      )}
+
+      {/* HR & Supervisors LINE Connection Readiness Panel */}
+      {!loading && approverEmployees.length > 0 && (
+        <div className="border border-emerald-200 bg-white rounded-lg p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-2">
+                <MessageCircle className="w-4 h-4 text-[#06C755]" />
+                <span>
+                  สถานะการเก็บ LINE ID ส่วนตัว (ฝ่ายบุคคล &amp; ระดับหัวหน้า / ผู้บริหาร)
+                </span>
+              </div>
+              <p className="text-xs text-slate-600">
+                เชื่อมแล้ว{' '}
+                <span className="font-bold text-emerald-700 tabular-nums">
+                  {linkedApproverCount}/{approverEmployees.length}
+                </span>{' '}
+                คน · ผู้ที่ผูกแล้วจะได้รับแจ้งเตือน LINE ส่วนตัวและกดปุ่มอนุมัติ / ไม่อนุมัติผ่าน LINE ได้ทันที (ให้แอด{' '}
+                <span className="font-mono font-bold text-emerald-800">
+                  {LINE_OA_ID}
+                </span>{' '}
+                แล้วพิมพ์รหัส <span className="font-mono font-bold">SATxxxx</span>{' '}
+                ส่งเข้าแชท หรือแอดมินกดผูก ID ที่นี่)
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setRoleGroupFilter('all')}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                  roleGroupFilter === 'all'
+                    ? 'bg-blue-900 text-white border-blue-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                ทั้งหมด ({employees.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setRoleGroupFilter('approvers')}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                  roleGroupFilter === 'approvers'
+                    ? 'bg-blue-900 text-white border-blue-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                HR &amp; หัวหน้าทั้งหมด ({approverEmployees.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setRoleGroupFilter('unlinked_approvers')}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                  roleGroupFilter === 'unlinked_approvers'
+                    ? 'bg-amber-700 text-white border-amber-700'
+                    : 'bg-white text-amber-800 border-amber-200 hover:bg-amber-50'
+                }`}
+              >
+                หัวหน้า/HR ยังไม่มี LINE ID (
+                {approverEmployees.length - linkedApproverCount})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Edit LINE User ID Modal / Inline Panel */}
+      {editingLineEmp && (
+        <form
+          onSubmit={handleSaveLineId}
+          className="border border-emerald-300 bg-emerald-50/40 rounded-lg p-4 space-y-3"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <MessageCircle className="w-4 h-4 text-[#06C755]" />
+                <span>
+                  ผูก / แก้ไข LINE User ID ส่วนตัว — {editingLineEmp.empNo}{' '}
+                  {editingLineEmp.nameTh}
+                </span>
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                {editingLineEmp.position || '-'} · {editingLineEmp.department || '-'}
+                {editingLineEmp.division ? ` (${editingLineEmp.division})` : ''} ·{' '}
+                {ROLE_LABELS[editingLineEmp.role as UserRole] || editingLineEmp.role}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditingLineEmp(null)}
+              className="p-1 text-slate-500 hover:text-slate-800"
+              title="ปิด"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                LINE User ID (ขึ้นต้นด้วย U ตามด้วย 32 ตัวอักษร)
+              </label>
+              <input
+                type="text"
+                value={lineIdInput}
+                onChange={(e) => setLineIdInput(e.target.value)}
+                placeholder="เช่น Ucfd062f369ea04696ab1dc2a6ba80e7b"
+                className="w-full border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs font-mono focus:outline-none focus:border-emerald-700"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                ชื่อแสดงใน LINE (ไม่บังคับ)
+              </label>
+              <input
+                type="text"
+                value={lineNameInput}
+                onChange={(e) => setLineNameInput(e.target.value)}
+                placeholder="ชื่อบัญชี LINE หรือชื่อพนักงาน"
+                className="w-full border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-emerald-700"
+              />
+            </div>
+          </div>
+
+          {lineEditError && (
+            <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2 flex items-center gap-1.5">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{lineEditError}</span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div>
+              {editingLineEmp.lineUserId && (
+                <button
+                  type="button"
+                  disabled={savingLineId}
+                  onClick={handleClearLineId}
+                  className="px-3 py-1.5 text-xs font-medium text-red-700 border border-red-200 bg-white rounded-lg hover:bg-red-50 disabled:opacity-50"
+                >
+                  ล้าง LINE ID
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingLineEmp(null)}
+                className="px-3.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 bg-white rounded-lg hover:bg-slate-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                disabled={savingLineId}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-[#06C755] hover:bg-[#05b34c] rounded-lg disabled:opacity-50"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{savingLineId ? 'กำลังบันทึก...' : 'บันทึก LINE User ID'}</span>
+              </button>
+            </div>
+          </div>
+        </form>
       )}
 
       {/* Bulk Import Panel */}
@@ -712,16 +999,41 @@ export const EmployeesView: React.FC = () => {
                         {emp.email}
                       </div>
                     )}
+                    <div className="flex items-center gap-1.5 pt-0.5 text-[11px]">
+                      <MessageCircle
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          emp.lineUserId ? 'text-[#06C755]' : 'text-slate-300'
+                        }`}
+                      />
+                      {emp.lineUserId ? (
+                        <span className="font-mono text-emerald-800 truncate">
+                          {emp.lineDisplayName ? `${emp.lineDisplayName} · ` : ''}
+                          {emp.lineUserId}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">ยังไม่เก็บ LINE ID</span>
+                      )}
+                    </div>
                   </div>
                   {canManage && (
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(emp.empNo)}
-                      className="p-2 text-slate-400 hover:text-red-600 transition-colors shrink-0"
-                      title="ลบรายการ"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenLineEditor(emp)}
+                        className="p-2 text-emerald-700 hover:bg-emerald-50 rounded transition-colors"
+                        title="ผูก / แก้ไข LINE User ID"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(emp.empNo)}
+                        className="p-2 text-slate-400 hover:text-red-600 transition-colors"
+                        title="ลบรายการ"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   )}
                 </div>
               ))}
@@ -729,7 +1041,7 @@ export const EmployeesView: React.FC = () => {
 
             {/* Desktop Table */}
             <div className="hidden md:block overflow-x-auto border-t border-slate-200">
-              <table className="w-full min-w-[820px] text-left border-collapse text-sm">
+              <table className="w-full min-w-[980px] text-left border-collapse text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 bg-slate-50/70">
                     <th className="py-2.5 px-3">รหัสพนักงาน</th>
@@ -738,8 +1050,11 @@ export const EmployeesView: React.FC = () => {
                     <th className="py-2.5 px-3">Division</th>
                     <th className="py-2.5 px-3">Position</th>
                     <th className="py-2.5 px-3">อีเมลองค์กร</th>
+                    <th className="py-2.5 px-3">LINE ID ส่วนตัว</th>
                     <th className="py-2.5 px-3">Role</th>
-                    {canManage && <th className="py-2.5 px-3 text-right">ลบ</th>}
+                    {canManage && (
+                      <th className="py-2.5 px-3 text-right">จัดการ</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
@@ -763,19 +1078,46 @@ export const EmployeesView: React.FC = () => {
                       <td className="py-2.5 px-3 font-mono text-xs text-blue-900">
                         {emp.email || '-'}
                       </td>
+                      <td className="py-2.5 px-3 text-xs">
+                        {emp.lineUserId ? (
+                          <div className="space-y-0.5">
+                            <div className="font-medium text-emerald-800 flex items-center gap-1">
+                              <MessageCircle className="w-3.5 h-3.5 text-[#06C755] shrink-0" />
+                              <span className="truncate max-w-[160px]">
+                                {emp.lineDisplayName || 'เชื่อมต่อแล้ว'}
+                              </span>
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-500">
+                              {emp.lineUserId}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">ยังไม่ผูก LINE</span>
+                        )}
+                      </td>
                       <td className="py-2.5 px-3 text-xs font-medium text-slate-700 whitespace-nowrap">
                         {ROLE_LABELS[emp.role as UserRole] || emp.role}
                       </td>
                       {canManage && (
-                        <td className="py-2.5 px-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(emp.empNo)}
-                            className="p-1 text-slate-400 hover:text-red-600 transition-colors"
-                            title="ลบรายการ"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenLineEditor(emp)}
+                              className="p-1 text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 rounded transition-colors"
+                              title="ผูก / แก้ไข LINE User ID"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(emp.empNo)}
+                              className="p-1 text-slate-400 hover:text-red-600 transition-colors"
+                              title="ลบรายการ"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </td>
                       )}
                     </tr>

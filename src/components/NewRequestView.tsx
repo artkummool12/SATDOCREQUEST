@@ -8,12 +8,17 @@ import {
   Mail,
   Printer,
   UserCheck,
+  MessageCircle,
+  ExternalLink,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
   createDocumentRequest,
   listEmployees,
 } from '../lib/firestore-db';
+import { LINE_OA_ADD_URL, LINE_OA_ID } from '../lib/line-flex';
 import {
   createInitialFormData,
   FORM_CATALOG,
@@ -46,6 +51,17 @@ export const NewRequestView: React.FC<NewRequestViewProps> = ({
   const [employees, setEmployees] = useState<EmployeeDirectoryRecord[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copiedOa, setCopiedOa] = useState(false);
+
+  const handleCopyOa = async () => {
+    try {
+      await navigator.clipboard.writeText(LINE_OA_ID);
+      setCopiedOa(true);
+      window.setTimeout(() => setCopiedOa(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     listEmployees()
@@ -330,6 +346,47 @@ export const NewRequestView: React.FC<NewRequestViewProps> = ({
             onSaveProfileSignature={handleSaveSigToProfile}
             savingProfileSignature={savingSigProfile}
           />
+        </div>
+      </div>
+
+      <div className="border border-emerald-200 bg-emerald-50/70 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
+        <div className="flex items-start gap-2.5 text-xs">
+          <MessageCircle className="w-4 h-4 text-[#06C755] shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <div className="font-bold text-emerald-950">
+              แอดไลน์ <span className="font-mono">{LINE_OA_ID}</span> เพื่อติดตามเอกสารที่ขอดำเนินการได้ทันที
+            </div>
+            <div className="text-emerald-800">
+              หลังแอดไลน์แล้ว พิมพ์รหัสพนักงานของคุณ (เช่น{' '}
+              <span className="font-mono font-bold">
+                {dbUser?.employeeCode || 'SAT0417'}
+              </span>
+              ) ส่งในแชท เพื่อรับการ์ดแจ้งเตือนทุกขั้นตอนการอนุมัติ
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleCopyOa}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 rounded-lg hover:bg-emerald-50 transition-colors"
+          >
+            {copiedOa ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            <span>{copiedOa ? 'คัดลอกแล้ว' : LINE_OA_ID}</span>
+          </button>
+          <a
+            href={LINE_OA_ADD_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#06C755] hover:bg-[#05b34c] rounded-lg transition-colors"
+          >
+            <span>แอดไลน์ {LINE_OA_ID}</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
         </div>
       </div>
 

@@ -7,8 +7,13 @@ import {
   CheckCircle2,
   XCircle,
   Eye,
+  MessageCircle,
+  Copy,
+  Check,
+  ExternalLink,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { LINE_OA_ADD_URL, LINE_OA_ID } from '../lib/line-flex';
 import { getUserAccessLevel, isItOfficerUser } from '../lib/roles';
 import {
   DELIVERY_LABELS,
@@ -39,6 +44,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [formFilter, setFormFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [copiedOa, setCopiedOa] = useState(false);
+
+  const handleCopyOa = async () => {
+    try {
+      await navigator.clipboard.writeText(LINE_OA_ID);
+      setCopiedOa(true);
+      window.setTimeout(() => setCopiedOa(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const scopeNotice = useMemo(() => {
     if (!dbUser) return '';
@@ -141,6 +157,58 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
       )}
+
+      {/* LINE OA Document Tracking Banner */}
+      <div className="border border-emerald-200 bg-emerald-50/70 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-lg bg-[#06C755] text-white flex items-center justify-center shrink-0">
+            <MessageCircle className="w-4 h-4" />
+          </div>
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs font-bold text-emerald-950 flex flex-wrap items-center gap-1.5">
+              <span>แอดไลน์ {LINE_OA_ID} เพื่อติดตามเอกสารที่ขอดำเนินการ</span>
+              {dbUser?.lineUserId && (
+                <span className="font-semibold text-emerald-700">
+                  · เชื่อมต่อบัญชี LINE แล้ว
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-emerald-900/90 leading-relaxed">
+              {dbUser?.lineUserId
+                ? `เพิ่มเพื่อน LINE OA (${LINE_OA_ID}) เพื่อรับการ์ดแจ้งเตือนสถานะคำร้องและอนุมัติเอกสารผ่านแชท LINE ได้ทันที`
+                : `เพิ่มเพื่อน LINE OA (${LINE_OA_ID}) แล้วพิมพ์รหัสพนักงาน (${dbUser?.employeeCode || 'เช่น SAT0009'}) ส่งในแชท เพื่อติดตามสถานะคำร้องทุกขั้นตอน`}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleCopyOa}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-mono font-semibold text-emerald-900 bg-white border border-emerald-200 rounded-lg hover:bg-emerald-100/60 transition-colors"
+          >
+            {copiedOa ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-700" />
+                <span>คัดลอกแล้ว</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>{LINE_OA_ID}</span>
+              </>
+            )}
+          </button>
+          <a
+            href={LINE_OA_ADD_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#06C755] hover:bg-[#05b34c] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>แอดไลน์ {LINE_OA_ID}</span>
+          </a>
+        </div>
+      </div>
 
       {/* 4 Summary Metrics Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">

@@ -41,6 +41,7 @@ import {
   canSupervisorActAsDeptHead,
   isHrApproverUser,
   isItOfficerUser,
+  isSuperAdminIdentity,
 } from './lib/roles';
 import {
   FORM_MAP,
@@ -241,7 +242,7 @@ const MainShell: React.FC = () => {
     const userIsHr = isHrApproverUser(dbUser);
     const userIsIt = isItOfficerUser(dbUser);
     return requests.filter((req) => {
-      if (dbUser.role === 'admin') {
+      if (isSuperAdminIdentity(dbUser)) {
         return (
           ['pending_dept_head', 'pending_hr', 'pending_manager'].includes(
             req.status

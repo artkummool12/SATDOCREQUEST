@@ -26,6 +26,7 @@ import {
   getUserAccessLevel,
   isHrApproverUser,
   isItOfficerUser,
+  isSuperAdminIdentity,
   isSupervisorLedDepartment,
   resolveRoleFromPosition,
   samePrimaryDepartment,
@@ -206,6 +207,9 @@ export async function ensureInitialEmployeesSeeded(): Promise<void> {
           if (emp.email && String(prev.email || '').trim() !== emp.email) {
             return true;
           }
+          if (emp.role && String(prev.role || '').trim() !== emp.role) {
+            return true;
+          }
           return false;
         });
 
@@ -223,7 +227,8 @@ export async function ensureInitialEmployeesSeeded(): Promise<void> {
                 const role = resolveRoleFromPosition(
                   emp.position,
                   emp.role,
-                  deptFull
+                  deptFull,
+                  { empNo: emp.empNo, email: emp.email }
                 );
                 const payload: Record<string, any> = {
                   empNo: emp.empNo,
@@ -342,11 +347,14 @@ export async function upsertEmployees(
       const division = clampString(item.division, 120);
       const position = clampString(item.position, 120);
       const deptFull = division ? `${department} (${division})` : department;
-      const role = resolveRoleFromPosition(position, item.role, deptFull);
       const email =
         String(item.email || '').trim() ||
         CORPORATE_EMAIL_BY_EMP.get(empNo) ||
         '';
+      const role = resolveRoleFromPosition(position, item.role, deptFull, {
+        empNo,
+        email,
+      });
       return {
         empNo,
         nameTh,
@@ -488,6 +496,29 @@ export async function getUserProfile(uid: string): Promise<AppUser | null> {
         { merge: true }
       ).catch(() => {});
     }
+    // Auto-upgrade super admin identities (e.g. SAT0417 / admin.it@suminoaapico.com)
+    const expectedRole = resolveRoleFromPosition(
+      user.position,
+      user.role,
+      user.department,
+      { uid: user.uid, employeeCode: user.employeeCode, email: user.email }
+    );
+    if (expectedRole === 'admin' && user.role !== 'admin') {
+      user.role = 'admin';
+      const preferredEmail = resolvePreferredCorporateEmail(
+        null,
+        user.email,
+        user.employeeCode
+      );
+      if (preferredEmail && preferredEmail !== user.email) {
+        user.email = preferredEmail;
+      }
+      void setDoc(
+        doc(db, 'users', user.uid),
+        { ...snap.data(), role: 'admin', email: user.email },
+        { merge: true }
+      ).catch(() => {});
+    }
     // Hydrate LINE fields from employee record if user doc lacks them
     if (!user.lineUserId && user.employeeCode) {
       try {
@@ -519,7 +550,8 @@ export async function loginOrSyncEmployeeUser(
   const resolvedRole = resolveRoleFromPosition(
     emp.position,
     emp.role,
-    deptLabel
+    deptLabel,
+    { employeeCode: normalizedCode, empNo: normalizedCode, email: emp.email }
   );
 
   try {
@@ -584,9 +616,11 @@ export async function getOrCreateFirebaseUser(
     fbUser.displayName || email.split('@')[0] || 'พนักงาน',
     200
   );
+  const emailLower = email.toLowerCase();
+  const isSat0417Email = emailLower === 'admin.it@suminoaapico.com';
   const isAdminEmail =
-    email.toLowerCase() === 'it.sumino.apico@gmail.com' ||
-    email.toLowerCase() === 'admin.it@suminoaapico.com' ||
+    emailLower === 'it.sumino.apico@gmail.com' ||
+    isSat0417Email ||
     /^admin(\.|_|-|$)/i.test(email.split('@')[0] || '');
 
   try {
@@ -596,14 +630,18 @@ export async function getOrCreateFirebaseUser(
 
     if (existingSnap.exists()) {
       const current = existingSnap.data();
+      const empCode = clampString(
+        current.employeeCode || (isSat0417Email ? 'SAT0417' : ''),
+        32
+      );
       const posRole = resolveRoleFromPosition(
         current.position,
         current.role,
-        current.department
+        current.department,
+        { uid, employeeCode: empCode, email }
       );
       const nextRole: UserRole =
         posRole === 'admin' || isAdminEmail ? 'admin' : posRole;
-      const empCode = clampString(current.employeeCode || '', 32);
       const recoveredSig = await resolveHydratedSignature(
         uid,
         empCode,
@@ -612,12 +650,21 @@ export async function getOrCreateFirebaseUser(
 
       const payload: Record<string, any> = {
         uid,
-        name: clampString(current.name || displayName, 200),
+        name: clampString(
+          current.name || (isSat0417Email ? 'นายกิตติ์ธนา คำมูล' : displayName),
+          200
+        ),
         email,
         employeeCode: empCode,
-        position: clampString(current.position || 'พนักงาน', 120),
+        position: clampString(
+          current.position || (isSat0417Email ? 'IT Officer' : 'พนักงาน'),
+          120
+        ),
         department: clampString(
-          current.department || 'ฝ่ายทรัพยากรบุคคลและธุรการ',
+          current.department ||
+            (isSat0417Email
+              ? 'Administration (HR/GA)'
+              : 'ฝ่ายทรัพยากรบุคคลและธุรการ'),
           120
         ),
         role:
@@ -647,20 +694,47 @@ export async function getOrCreateFirebaseUser(
     const isFirstUser = usersSnap.empty;
     const defaultRole: UserRole =
       isFirstUser || isAdminEmail ? 'admin' : 'employee';
-    const localSig = readCachedSignatureLocal(uid, null);
+    const seedEmp = isSat0417Email ? await findEmployeeByCode('SAT0417').catch(() => null) : null;
+    const defaultEmpCode = isSat0417Email ? 'SAT0417' : '';
+    const recoveredSig =
+      (await resolveHydratedSignature(uid, defaultEmpCode, null)) ||
+      readCachedSignatureLocal(uid, defaultEmpCode);
 
     const payload: Record<string, any> = {
       uid,
-      name: displayName,
+      name: clampString(seedEmp?.nameTh || (isSat0417Email ? 'นายกิตติ์ธนา คำมูล' : displayName), 200),
       email,
-      employeeCode: '',
-      position: isFirstUser || isAdminEmail ? 'Administrator' : 'พนักงาน',
-      department: 'ฝ่ายทรัพยากรบุคคลและธุรการ',
+      employeeCode: defaultEmpCode,
+      position: clampString(
+        seedEmp?.position ||
+          (isSat0417Email
+            ? 'IT Officer'
+            : isFirstUser || isAdminEmail
+            ? 'Administrator'
+            : 'พนักงาน'),
+        120
+      ),
+      department: clampString(
+        seedEmp
+          ? seedEmp.division
+            ? `${seedEmp.department} (${seedEmp.division})`
+            : seedEmp.department
+          : isSat0417Email
+          ? 'Administration (HR/GA)'
+          : 'ฝ่ายทรัพยากรบุคคลและธุรการ',
+        120
+      ),
       role: defaultRole,
       createdAt: nowIso,
     };
-    if (localSig) {
-      payload.signatureUrl = localSig;
+    if (recoveredSig) {
+      payload.signatureUrl = recoveredSig;
+    }
+    if (seedEmp?.lineUserId) {
+      payload.lineUserId = seedEmp.lineUserId;
+      payload.lineDisplayName = seedEmp.lineDisplayName ?? null;
+      payload.linePictureUrl = seedEmp.linePictureUrl ?? null;
+      payload.lineLinkedAt = seedEmp.lineLinkedAt ?? null;
     }
 
     await setDoc(userRef, payload);
@@ -679,6 +753,10 @@ export async function updateUserProfile(
     department?: string;
     signatureUrl?: string | null;
     role?: UserRole;
+    lineUserId?: string | null;
+    lineDisplayName?: string | null;
+    linePictureUrl?: string | null;
+    lineLinkedAt?: string | null;
   }
 ): Promise<AppUser> {
   try {
@@ -707,6 +785,13 @@ export async function updateUserProfile(
         : String(existing.department || '');
     let nextRole: UserRole = (existing.role as UserRole) || 'employee';
 
+    let empLineData: {
+      lineUserId?: string | null;
+      lineDisplayName?: string | null;
+      linePictureUrl?: string | null;
+      lineLinkedAt?: string | null;
+    } | null = null;
+
     if (typeof data.employeeCode === 'string' && nextCode) {
       const emp = await findEmployeeByCode(nextCode);
       if (emp) {
@@ -719,16 +804,29 @@ export async function updateUserProfile(
         if (!data.department?.trim())
           nextDepartment = clampString(deptLabel, 120);
         if (!data.role) {
-          nextRole = resolveRoleFromPosition(emp.position, emp.role, deptLabel);
+          nextRole = resolveRoleFromPosition(emp.position, emp.role, deptLabel, {
+            empNo: emp.empNo,
+            employeeCode: emp.empNo,
+            email: emp.email,
+          });
+        }
+        if (emp.lineUserId) {
+          empLineData = {
+            lineUserId: emp.lineUserId,
+            lineDisplayName: emp.lineDisplayName ?? null,
+            linePictureUrl: emp.linePictureUrl ?? null,
+            lineLinkedAt: emp.lineLinkedAt ?? null,
+          };
         }
       }
     }
 
-    if (data.position || data.department) {
+    if (data.position || data.department || nextCode) {
       const posRole = resolveRoleFromPosition(
         nextPosition,
         undefined,
-        nextDepartment
+        nextDepartment,
+        { uid, employeeCode: nextCode, email: existing.email }
       );
       if (posRole === 'admin') {
         nextRole = 'admin';
@@ -749,7 +847,10 @@ export async function updateUserProfile(
     const payload: Record<string, any> = {
       uid: String(existing.uid || uid),
       name: nextName,
-      email: clampString(existing.email || '', 200),
+      email: clampString(
+        resolvePreferredCorporateEmail(null, existing.email, nextCode),
+        200
+      ),
       employeeCode: nextCode,
       position: nextPosition,
       department: nextDepartment,
@@ -761,15 +862,55 @@ export async function updateUserProfile(
     } else {
       payload.signatureUrl = null;
     }
-    if (existing.lineUserId) {
-      payload.lineUserId = existing.lineUserId;
-      payload.lineDisplayName = existing.lineDisplayName ?? null;
-      payload.linePictureUrl = existing.linePictureUrl ?? null;
-      payload.lineLinkedAt = existing.lineLinkedAt ?? null;
+
+    const resolvedLineUserId =
+      data.lineUserId !== undefined
+        ? data.lineUserId
+          ? clampString(data.lineUserId, 64)
+          : null
+        : existing.lineUserId || empLineData?.lineUserId || null;
+
+    if (resolvedLineUserId) {
+      payload.lineUserId = resolvedLineUserId;
+      payload.lineDisplayName = clampString(
+        data.lineDisplayName ??
+          existing.lineDisplayName ??
+          empLineData?.lineDisplayName ??
+          'LINE User',
+        120
+      );
+      payload.linePictureUrl =
+        data.linePictureUrl ??
+        existing.linePictureUrl ??
+        empLineData?.linePictureUrl ??
+        null;
+      payload.lineLinkedAt =
+        data.lineLinkedAt ??
+        existing.lineLinkedAt ??
+        empLineData?.lineLinkedAt ??
+        new Date().toISOString();
+    } else if (data.lineUserId === null) {
+      payload.lineUserId = null;
+      payload.lineDisplayName = null;
+      payload.linePictureUrl = null;
+      payload.lineLinkedAt = null;
     }
 
     await setDoc(userRef, payload);
     cacheSignatureLocal(uid, nextSig, nextCode);
+
+    // Sync LINE ID to employees/{nextCode} & users/emp:{nextCode} if bound
+    if (nextCode && payload.lineUserId) {
+      try {
+        await adminUpdateEmployeeLineId(
+          nextCode,
+          String(payload.lineUserId),
+          payload.lineDisplayName || undefined
+        );
+      } catch {
+        // non-fatal sync warning
+      }
+    }
 
     // Cross-sync signature across all profile docs for the same employeeCode
     if (data.signatureUrl !== undefined && nextCode) {
@@ -933,7 +1074,12 @@ export async function linkLineAccountToEmployee(
     const resolvedRole = resolveRoleFromPosition(
       updatedEmp.position,
       updatedEmp.role,
-      deptLabel
+      deptLabel,
+      {
+        employeeCode: emp.empNo,
+        empNo: emp.empNo,
+        email: updatedEmp.email,
+      }
     );
     const recoveredSig = await resolveHydratedSignature(
       empUid,
@@ -1036,6 +1182,128 @@ export async function unlinkLineAccount(
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function adminUpdateEmployeeLineId(
+  empNo: string,
+  lineUserId: string | null,
+  lineDisplayName?: string | null
+): Promise<EmployeeDirectoryRecord> {
+  const code = empNo.trim().toUpperCase().replace(/[^A-Z0-9_:-]/g, '');
+  if (!code) {
+    throw new Error('กรุณาระบุรหัสพนักงาน');
+  }
+  const cleanLineId = lineUserId ? clampString(lineUserId.trim(), 64) : null;
+  if (cleanLineId && !/^U[0-9a-f]{32}$/i.test(cleanLineId)) {
+    throw new Error(
+      'รูปแบบ LINE User ID ไม่ถูกต้อง (ต้องขึ้นต้นด้วย U ตามด้วยตัวอักษร/ตัวเลข 32 ตัว เช่น Ucfd062f...)'
+    );
+  }
+
+  const emp = await findEmployeeByCode(code);
+  if (!emp) {
+    throw new Error(`ไม่พบรหัสพนักงาน ${code} ในฐานข้อมูล`);
+  }
+
+  const nowIso = new Date().toISOString();
+  const linePatch = cleanLineId
+    ? {
+        lineUserId: cleanLineId,
+        lineDisplayName: clampString(
+          lineDisplayName?.trim() || emp.lineDisplayName || emp.nameTh,
+          120
+        ),
+        linePictureUrl: emp.linePictureUrl ?? null,
+        lineLinkedAt: emp.lineLinkedAt || nowIso,
+      }
+    : {
+        lineUserId: null,
+        lineDisplayName: null,
+        linePictureUrl: null,
+        lineLinkedAt: null,
+      };
+
+  try {
+    const empRef = doc(db, 'employees', emp.empNo);
+    const empSnap = await getDoc(empRef);
+    const empRaw = empSnap.exists() ? empSnap.data() : {};
+    const deptLabel = emp.division
+      ? `${emp.department} (${emp.division})`
+      : emp.department || 'ทั่วไป';
+    const resolvedRole = resolveRoleFromPosition(
+      emp.position,
+      empRaw.role || emp.role,
+      deptLabel,
+      { employeeCode: emp.empNo, empNo: emp.empNo, email: emp.email }
+    );
+    const resolvedEmail = resolvePreferredCorporateEmail(
+      emp.email || empRaw.email,
+      null,
+      emp.empNo
+    );
+
+    const empPayload: Record<string, any> = {
+      empNo: emp.empNo,
+      nameTh: clampString(empRaw.nameTh || emp.nameTh, 200),
+      department: clampString(empRaw.department || emp.department, 120),
+      division: clampString(empRaw.division || emp.division, 120),
+      position: clampString(empRaw.position || emp.position, 120),
+      role: resolvedRole,
+      createdAt: String(empRaw.createdAt || emp.createdAt || nowIso),
+      ...linePatch,
+    };
+    if (resolvedEmail && !resolvedEmail.endsWith('.local')) {
+      empPayload.email = clampString(resolvedEmail, 200);
+    }
+    await setDoc(empRef, empPayload);
+
+    const empUid = `emp:${emp.empNo}`;
+    const userRef = doc(db, 'users', empUid);
+    const userSnap = await getDoc(userRef);
+    const existingUser = userSnap.exists() ? userSnap.data() : null;
+    const userPayload: Record<string, any> = {
+      uid: empUid,
+      name: clampString(existingUser?.name || emp.nameTh, 200),
+      email: clampString(
+        resolvePreferredCorporateEmail(
+          resolvedEmail,
+          existingUser?.email,
+          emp.empNo
+        ),
+        200
+      ),
+      employeeCode: emp.empNo,
+      position: clampString(emp.position, 120),
+      department: clampString(deptLabel, 120),
+      role: resolvedRole,
+      createdAt: String(existingUser?.createdAt || nowIso),
+      ...linePatch,
+    };
+    if (existingUser?.signatureUrl) {
+      userPayload.signatureUrl = existingUser.signatureUrl;
+    }
+    await setDoc(userRef, userPayload);
+
+    // Sync any other Firebase Auth user doc sharing the same employeeCode
+    const linkedSnap = await getDocs(
+      query(collection(db, 'users'), where('employeeCode', '==', emp.empNo))
+    ).catch(() => null);
+    if (linkedSnap) {
+      for (const d of linkedSnap.docs) {
+        if (d.id === empUid) continue;
+        const raw = d.data();
+        await setDoc(doc(db, 'users', d.id), {
+          ...raw,
+          role: raw.role === 'admin' ? 'admin' : resolvedRole,
+          ...linePatch,
+        }).catch(() => {});
+      }
+    }
+
+    return docToEmployee(emp.empNo, empPayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `employees/${emp.empNo}`);
   }
 }
 
@@ -1340,7 +1608,7 @@ export async function processApprovalAction(
   const formTitle = FORM_TITLE_TH[current.formType] || current.formType;
   const actorIsHr = isHrApproverUser(actor);
   const actorIsIt = isItOfficerUser(actor);
-  const actorIsAdmin = actor.role === 'admin';
+  const actorIsAdmin = isSuperAdminIdentity(actor);
   const isItRequest = current.formType === 'F-GA-007';
   const isFingerScanRequest = current.formType === 'F-HR-011';
   const canActItStep = isItRequest && actorIsIt;
@@ -1628,7 +1896,7 @@ export async function updateItRequestComment(
 ): Promise<void> {
   const actorIsIt = isItOfficerUser(actor);
   const actorIsHr = isHrApproverUser(actor);
-  const actorIsAdmin = actor.role === 'admin';
+  const actorIsAdmin = isSuperAdminIdentity(actor);
   if (!(actorIsIt || actorIsHr || actorIsAdmin)) {
     throw new Error('เฉพาะเจ้าหน้าที่ IT / ฝ่ายบุคคล / Admin เท่านั้นที่บันทึกความเห็น IT ได้');
   }
@@ -2063,7 +2331,11 @@ async function listLineLinkedCandidates(): Promise<LineStaffCandidate[]> {
       const dept = data.division
         ? `${data.department} (${data.division})`
         : String(data.department || '');
-      const role = resolveRoleFromPosition(data.position, data.role, dept);
+      const role = resolveRoleFromPosition(data.position, data.role, dept, {
+        empNo,
+        employeeCode: empNo,
+        email: data.email,
+      });
       byKey.set(`emp:${empNo}`, {
         uid: `emp:${empNo}`,
         empNo,
@@ -2083,14 +2355,21 @@ async function listLineLinkedCandidates(): Promise<LineStaffCandidate[]> {
       if (!lineId) return;
       const uid = String(data.uid || d.id);
       const empNo = String(data.employeeCode || '').trim().toUpperCase();
+      const dept = String(data.department || '');
+      const resolvedRole = resolveRoleFromPosition(
+        data.position,
+        data.role,
+        dept,
+        { uid, employeeCode: empNo, empNo, email: data.email }
+      );
       const key = empNo ? `emp:${empNo}` : uid;
       byKey.set(key, {
         uid,
         empNo,
         name: String(data.name || empNo || uid),
-        role: (data.role as UserRole) || 'employee',
+        role: resolvedRole,
         position: String(data.position || ''),
-        department: String(data.department || ''),
+        department: dept,
         lineUserId: lineId,
       });
     });
@@ -2143,47 +2422,57 @@ export async function resolveLineRecipientsForStage(params: {
   );
 
   if (nextStatus === 'pending_dept_head') {
-    const isSupLed = isSupervisorLedDepartment(params.req.requesterDepartment);
-    const sameDeptPool = candidates.filter((c) =>
-      samePrimaryDepartment(c.department, params.req.requesterDepartment)
+    const sameDeptSupervisors = candidates.filter(
+      (c) =>
+        (c.role === 'dept_head' || c.role === 'manager') &&
+        samePrimaryDepartment(c.department, params.req.requesterDepartment)
     );
-    const deptHeadMatches = sameDeptPool.filter((c) => c.role === 'dept_head');
-    if (deptHeadMatches.length > 0) {
-      stepMatches.push(...deptHeadMatches);
-    } else if (isSupLed) {
-      const supMatches = sameDeptPool.filter((c) => c.role === 'manager');
-      const divMatches = reqDivision
-        ? supMatches.filter(
-            (c) => extractDivisionFromDepartment(c.department) === reqDivision
-          )
-        : [];
-      stepMatches.push(...(divMatches.length > 0 ? divMatches : supMatches));
+    const deptHeads = sameDeptSupervisors.filter((c) => c.role === 'dept_head');
+    const divMatched = reqDivision
+      ? sameDeptSupervisors.filter((c) => {
+          const cDiv = extractDivisionFromDepartment(c.department);
+          return cDiv === reqDivision || (reqDivision === 'qms' && cDiv === 'qa');
+        })
+      : [];
+
+    if (divMatched.length > 0) {
+      stepMatches.push(...divMatched, ...deptHeads);
+    } else {
+      stepMatches.push(...sameDeptSupervisors);
     }
   } else if (nextStatus === 'pending_hr') {
     for (const c of candidates) {
       const hrMatch = isHrApproverUser(c);
-      const itMatch = params.req.formType === 'F-GA-007' && isItOfficerUser({
-        uid: c.uid,
-        employeeCode: c.empNo,
-        position: c.position,
-      });
+      const itMatch =
+        params.req.formType === 'F-GA-007' &&
+        isItOfficerUser({
+          uid: c.uid,
+          employeeCode: c.empNo,
+          position: c.position,
+        });
       if (hrMatch || itMatch) {
         stepMatches.push(c);
       }
     }
   } else if (nextStatus === 'pending_manager') {
-    for (const c of candidates) {
-      if (
+    const sameDeptManagers = candidates.filter(
+      (c) =>
         c.role === 'manager' &&
         samePrimaryDepartment(c.department, params.req.requesterDepartment)
-      ) {
-        stepMatches.push(c);
-      }
-    }
-    if (stepMatches.length === 0) {
-      for (const c of candidates) {
-        if (c.role === 'manager') stepMatches.push(c);
-      }
+    );
+    const mgmtExecs = candidates.filter((c) =>
+      samePrimaryDepartment(c.department, 'Management') &&
+      (c.role === 'admin' || c.role === 'manager')
+    );
+    if (sameDeptManagers.length > 0) {
+      stepMatches.push(...sameDeptManagers, ...mgmtExecs);
+    } else {
+      const sameDeptHeads = candidates.filter(
+        (c) =>
+          c.role === 'dept_head' &&
+          samePrimaryDepartment(c.department, params.req.requesterDepartment)
+      );
+      stepMatches.push(...sameDeptHeads, ...mgmtExecs);
     }
   } else if (nextStatus === 'completed') {
     for (const c of candidates) {
@@ -2196,7 +2485,7 @@ export async function resolveLineRecipientsForStage(params: {
           position: c.position,
         });
       const deptHeadMatch =
-        c.role === 'dept_head' &&
+        (c.role === 'dept_head' || c.role === 'manager') &&
         samePrimaryDepartment(c.department, params.req.requesterDepartment);
       if (hrMatch || itMatch || deptHeadMatch) {
         stepMatches.push(c);
@@ -2714,5 +3003,72 @@ export async function repairAndSyncDatabase(): Promise<{
     emailsRestored,
     lineGroupConfigured: DEFAULT_LINE_GROUP_ID,
   };
+}
+
+export interface LineGroupSettingsDoc {
+  defaultGroupId: string;
+  groupIds: string[];
+  notifyGroupOnEvents: boolean;
+  updatedAt: string;
+}
+
+export async function getLineSettingsFromFirestore(): Promise<LineGroupSettingsDoc> {
+  try {
+    const snap = await getDoc(doc(db, 'app_settings', 'line'));
+    if (snap.exists()) {
+      const d = snap.data() || {};
+      const defaultGroupId = clampString(
+        d.defaultGroupId || DEFAULT_LINE_GROUP_ID,
+        64
+      );
+      const rawGroupIds = Array.isArray(d.groupIds)
+        ? d.groupIds.map((x: unknown) => clampString(x, 64)).filter(Boolean)
+        : [];
+      const groupIds = Array.from(
+        new Set([defaultGroupId, ...rawGroupIds])
+      ).slice(0, 10);
+      return {
+        defaultGroupId: defaultGroupId || DEFAULT_LINE_GROUP_ID,
+        groupIds: groupIds.length > 0 ? groupIds : [DEFAULT_LINE_GROUP_ID],
+        notifyGroupOnEvents:
+          typeof d.notifyGroupOnEvents === 'boolean'
+            ? d.notifyGroupOnEvents
+            : true,
+        updatedAt: String(d.updatedAt || ''),
+      };
+    }
+  } catch {
+    // fallback below
+  }
+  return {
+    defaultGroupId: DEFAULT_LINE_GROUP_ID,
+    groupIds: [DEFAULT_LINE_GROUP_ID],
+    notifyGroupOnEvents: true,
+    updatedAt: '',
+  };
+}
+
+export async function saveLineSettingsToFirestore(params: {
+  defaultGroupId: string;
+  groupIds?: string[];
+  notifyGroupOnEvents: boolean;
+}): Promise<LineGroupSettingsDoc> {
+  const defaultGroupId =
+    clampString(params.defaultGroupId, 64) || DEFAULT_LINE_GROUP_ID;
+  const extraIds = (params.groupIds || [])
+    .map((x) => clampString(x, 64))
+    .filter(Boolean);
+  const groupIds = Array.from(new Set([defaultGroupId, ...extraIds])).slice(
+    0,
+    10
+  );
+  const payload: LineGroupSettingsDoc = {
+    defaultGroupId,
+    groupIds,
+    notifyGroupOnEvents: Boolean(params.notifyGroupOnEvents),
+    updatedAt: new Date().toISOString(),
+  };
+  await setDoc(doc(db, 'app_settings', 'line'), payload);
+  return payload;
 }
 

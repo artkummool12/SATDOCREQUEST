@@ -69,8 +69,36 @@ export function canSupervisorActAsDeptHead(
   return false;
 }
 
+export function isSuperAdminIdentity(
+  user?: {
+    uid?: string | null;
+    employeeCode?: string | null;
+    empNo?: string | null;
+    email?: string | null;
+    role?: string | null;
+    position?: string | null;
+  } | null
+): boolean {
+  if (!user) return false;
+  if (user.role === 'admin') return true;
+  const code = String(user.employeeCode || user.empNo || '')
+    .trim()
+    .toUpperCase();
+  const uid = String(user.uid || '').trim().toUpperCase();
+  const email = String(user.email || '').trim().toLowerCase();
+  const pos = String(user.position || '').trim();
+  return (
+    code === 'SAT0417' ||
+    uid === 'EMP:SAT0417' ||
+    email === 'admin.it@suminoaapico.com' ||
+    email === 'it.sumino.apico@gmail.com' ||
+    /administrator/i.test(pos)
+  );
+}
+
 /**
  * Automatically maps corporate job positions & departments to system roles:
+ * - Super admins (SAT0417 / admin.it@suminoaapico.com / it.sumino.apico@gmail.com) -> 'admin'
  * - Position containing "Administrator" -> 'admin'
  * - Position containing "Assistant Manager" / "Assistmanager" / "Asst. Manager" -> 'dept_head'
  * - Explicit admin / manager roles (e.g. Managing Director, Plant Manager, Supervisor) -> preserved
@@ -79,14 +107,24 @@ export function canSupervisorActAsDeptHead(
 export function resolveRoleFromPosition(
   position?: string | null,
   fallbackRole?: string | null,
-  department?: string | null
+  department?: string | null,
+  identity?: {
+    employeeCode?: string | null;
+    empNo?: string | null;
+    uid?: string | null;
+    email?: string | null;
+  }
 ): SystemRole {
   const pos = String(position || '').trim();
   const normalized = String(fallbackRole || '')
     .trim()
     .toLowerCase();
 
-  if (/administrator/i.test(pos) || normalized === 'admin') {
+  if (
+    /administrator/i.test(pos) ||
+    normalized === 'admin' ||
+    isSuperAdminIdentity(identity)
+  ) {
     return 'admin';
   }
 
@@ -94,11 +132,22 @@ export function resolveRoleFromPosition(
     return 'dept_head';
   }
 
+  const identityCode = String(identity?.employeeCode || identity?.empNo || '')
+    .trim()
+    .toUpperCase();
+  const identityUid = String(identity?.uid || '').trim().toUpperCase();
+  const identityEmail = String(identity?.email || '').trim().toLowerCase();
+
   if (
-    isHrDepartment(department) &&
-    !/\bdriver\b|\boperator\b|\btechnician\b/i.test(pos) &&
-    (/\b(?:hr|general affairs|senior officer)\b/i.test(pos) ||
-      normalized === 'hr')
+    identityCode === 'SAT0009' ||
+    identityCode === 'SAT0406' ||
+    identityUid === 'EMP:SAT0009' ||
+    identityUid === 'EMP:SAT0406' ||
+    identityEmail === 'duangrat.t@suminoaapico.com' ||
+    (isHrDepartment(department) &&
+      !/\bdriver\b|\boperator\b|\btechnician\b/i.test(pos) &&
+      (/\b(?:hr|general affairs|senior officer)\b/i.test(pos) ||
+        normalized === 'hr'))
   ) {
     return 'hr';
   }
@@ -135,6 +184,10 @@ export function isItOfficerUser(
 
 export function isHrApproverUser(
   user?: {
+    uid?: string | null;
+    employeeCode?: string | null;
+    empNo?: string | null;
+    email?: string | null;
     role?: string | null;
     position?: string | null;
     department?: string | null;
@@ -142,6 +195,18 @@ export function isHrApproverUser(
 ): boolean {
   if (!user) return false;
   if (user.role === 'hr') return true;
+  const code = String(user.employeeCode || user.empNo || '').trim().toUpperCase();
+  const uid = String(user.uid || '').trim().toUpperCase();
+  const email = String(user.email || '').trim().toLowerCase();
+  if (
+    code === 'SAT0009' ||
+    code === 'SAT0406' ||
+    uid === 'EMP:SAT0009' ||
+    uid === 'EMP:SAT0406' ||
+    email === 'duangrat.t@suminoaapico.com'
+  ) {
+    return true;
+  }
   if (
     isHrDepartment(user.department) &&
     !/\bdriver\b|\boperator\b|\btechnician\b/i.test(String(user.position || '')) &&
@@ -157,27 +222,28 @@ export function isHrApproverUser(
 
 export function canAccessEmployeeDatabaseMenu(
   user?: {
+    uid?: string | null;
+    employeeCode?: string | null;
+    email?: string | null;
     role?: string | null;
     position?: string | null;
     department?: string | null;
   } | null
 ): boolean {
   if (!user) return false;
-  const pos = String(user.position || '').trim();
   const dept = String(user.department || '').trim();
-  return (
-    user.role === 'admin' ||
-    /administrator/i.test(pos) ||
-    /administrator/i.test(dept)
-  );
+  return isSuperAdminIdentity(user) || /administrator/i.test(dept);
 }
 
 export function getUserAccessLevel(user: {
+  uid?: string | null;
+  employeeCode?: string | null;
+  email?: string | null;
   role?: string | null;
   position?: string | null;
   department?: string | null;
 }): AccessLevel {
-  if (user.role === 'admin') return 'admin';
+  if (isSuperAdminIdentity(user)) return 'admin';
   if (isHrApproverUser(user)) return 'hr';
   if (user.role === 'dept_head' || user.role === 'manager') return 'supervisor';
   if (isStaffPosition(user.position)) return 'staff';

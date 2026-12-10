@@ -14,6 +14,9 @@ import {
   Eye,
   EyeOff,
   X,
+  Copy,
+  Check,
+  ExternalLink,
 } from 'lucide-react';
 import { FORM_CATALOG, ROLE_LABELS, type UserRole } from '../types/document';
 import {
@@ -27,6 +30,7 @@ import {
   isAllowedOAuthOrigin,
   openLineOAuthPopup,
 } from '../lib/line-oauth';
+import { LINE_OA_ADD_URL, LINE_OA_ID } from '../lib/line-flex';
 import { resolveRoleFromPosition } from '../lib/roles';
 
 interface LookupEmployee {
@@ -72,6 +76,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [lineError, setLineError] = useState<string | null>(null);
   const [lineConfigMissing, setLineConfigMissing] = useState(false);
   const [serverRedirectUri, setServerRedirectUri] = useState<string | null>(null);
+  const [copiedOaId, setCopiedOaId] = useState(false);
+
+  const handleCopyOaId = async () => {
+    try {
+      await navigator.clipboard.writeText(LINE_OA_ID);
+      setCopiedOaId(true);
+      window.setTimeout(() => setCopiedOaId(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   useEffect(() => {
     const code = employeeCode.trim();
@@ -97,7 +112,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               department: emp.department,
               division: emp.division,
               position: emp.position,
-              role: resolveRoleFromPosition(emp.position, emp.role, deptLabel),
+              role: resolveRoleFromPosition(emp.position, emp.role, deptLabel, {
+                empNo: emp.empNo,
+                email: emp.email,
+              }),
             });
           } else {
             setLookupResult(null);
@@ -155,7 +173,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               role: resolveRoleFromPosition(
                 found.employee.position,
                 found.employee.role,
-                deptLabel
+                deptLabel,
+                {
+                  empNo: found.employee.empNo,
+                  email: found.employee.email,
+                }
               ),
             });
           } else {
@@ -609,6 +631,45 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   )}
                 </div>
               )}
+
+              {/* LINE OA Add Friend Notice for Document Tracking */}
+              <div className="border border-emerald-200 bg-emerald-50/70 rounded-lg p-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-emerald-950">
+                    <MessageCircle className="w-4 h-4 text-[#06C755] shrink-0" />
+                    <span>แอดไลน์ {LINE_OA_ID} เพื่อติดตามเอกสารที่ขอดำเนินการ</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyOaId}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono font-semibold text-emerald-900 bg-white border border-emerald-200 rounded hover:bg-emerald-100/60 transition-colors"
+                  >
+                    {copiedOaId ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-700" />
+                        <span>คัดลอกแล้ว</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>{LINE_OA_ID}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <p className="text-[11px] text-emerald-900/90 leading-relaxed">
+                  เพิ่มเพื่อน LINE Official Account <span className="font-mono font-bold">{LINE_OA_ID}</span> แล้วพิมพ์รหัสพนักงาน (เช่น <span className="font-mono font-semibold">SAT0009</span>) ส่งในแชท หรือเข้าสู่ระบบด้วย LINE เพื่อรับการแจ้งเตือนติดตามสถานะเอกสารทุกขั้นตอน
+                </p>
+                <a
+                  href={LINE_OA_ADD_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 w-full px-3 py-2 text-xs font-bold text-[#059669] bg-white border border-emerald-300 rounded-lg hover:bg-emerald-50 transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>เพิ่มเพื่อน LINE OA ({LINE_OA_ID}) เพื่อติดตามเอกสาร</span>
+                </a>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button

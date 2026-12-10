@@ -12,6 +12,7 @@ import {
   canSupervisorActAsDeptHead,
   isHrApproverUser,
   isItOfficerUser,
+  isSuperAdminIdentity,
 } from '../lib/roles';
 import {
   FORM_MAP,
@@ -33,9 +34,11 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
   const { dbUser } = useAuth();
   const userIsHr = isHrApproverUser(dbUser);
   const userIsIt = isItOfficerUser(dbUser);
+  const userIsAdmin = isSuperAdminIdentity(dbUser);
   const isSupervisor =
     dbUser &&
     (['dept_head', 'hr', 'manager', 'admin'].includes(dbUser.role) ||
+      userIsAdmin ||
       userIsHr ||
       userIsIt);
   const [viewScope, setViewScope] = useState<'actionable' | 'all_subordinates'>(
@@ -54,7 +57,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
   const actionableRequests = useMemo(() => {
     if (!dbUser) return [];
     return requests.filter((req) => {
-      if (dbUser.role === 'admin') {
+      if (userIsAdmin) {
         return (
           ['pending_dept_head', 'pending_hr', 'pending_manager'].includes(
             req.status
@@ -109,7 +112,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               บทบาทปัจจุบัน: {dbUser ? ROLE_LABELS[dbUser.role] : '-'} ·{' '}
-              {userIsHr || dbUser?.role === 'admin'
+              {userIsHr || userIsAdmin
                 ? 'ฝ่ายบุคคล / ผู้ดูแลระบบสามารถดูคำร้องได้ทุกแผนก'
                 : userIsIt
                 ? 'เจ้าหน้าที่สารสนเทศ (SAT0417) สามารถพิจารณาอนุมัติใบร้องขอสารสนเทศ (F-GA-007) ขั้นสุดท้ายได้โดยตรงทุกแผนก'

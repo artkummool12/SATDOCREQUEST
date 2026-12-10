@@ -12,6 +12,8 @@ export const APP_PUBLIC_URL =
     : 'https://sat-docummentrequest.netlify.app/';
 
 export const DEFAULT_LINE_GROUP_ID = 'Ce8c68bd4b75de7ae6d7bec66bc64c541';
+export const LINE_OA_ID = '@529vhijd';
+export const LINE_OA_ADD_URL = 'https://line.me/R/ti/p/@529vhijd';
 
 export function buildRequestDeepLink(
   requestId?: string,
@@ -348,18 +350,41 @@ export function buildDocFlowLineFlexPayload(
 
   if (canDirectApprove) {
     footerButtons.push({
-      type: 'button',
-      style: 'primary',
-      color: '#047857',
-      height: 'sm',
-      action: {
-        type: 'postback',
-        label: 'อนุมัติผ่าน LINE',
-        data: `action=approve&requestId=${encodeURIComponent(
-          params.requestId
-        )}&step=${encodeURIComponent(params.expectedStep || '')}`,
-        displayText: `ยืนยันอนุมัติเอกสาร ${params.docNumber}`,
-      },
+      type: 'box',
+      layout: 'horizontal',
+      spacing: 'sm',
+      contents: [
+        {
+          type: 'button',
+          style: 'primary',
+          color: '#047857',
+          height: 'sm',
+          flex: 1,
+          action: {
+            type: 'postback',
+            label: 'อนุมัติผ่าน LINE',
+            data: `action=approve&requestId=${encodeURIComponent(
+              params.requestId
+            )}&step=${encodeURIComponent(params.expectedStep || '')}`,
+            displayText: `ยืนยันอนุมัติเอกสาร ${params.docNumber}`,
+          },
+        },
+        {
+          type: 'button',
+          style: 'primary',
+          color: '#B91C1C',
+          height: 'sm',
+          flex: 1,
+          action: {
+            type: 'postback',
+            label: 'ไม่อนุมัติ',
+            data: `action=reject&requestId=${encodeURIComponent(
+              params.requestId
+            )}&step=${encodeURIComponent(params.expectedStep || '')}`,
+            displayText: `ไม่อนุมัติเอกสาร ${params.docNumber}`,
+          },
+        },
+      ],
     });
     footerButtons.push({
       type: 'button',
@@ -368,18 +393,8 @@ export function buildDocFlowLineFlexPayload(
       height: 'sm',
       action: {
         type: 'uri',
-        label: 'พิจารณาบนเว็บ',
+        label: 'พิจารณา / ดูรายละเอียดบนเว็บ',
         uri: approveUri,
-      },
-    });
-    footerButtons.push({
-      type: 'button',
-      style: 'secondary',
-      height: 'sm',
-      action: {
-        type: 'uri',
-        label: 'ดูรายละเอียดเอกสาร',
-        uri: detailUri,
       },
     });
   } else {
@@ -708,13 +723,37 @@ export async function dispatchLineFlexToServer(
   }
 }
 
-export async function fetchLineBridgeStatus(): Promise<{
+export interface LineBridgeStatus {
   configured: boolean;
   loginConfigured: boolean;
   mode: string;
   defaultGroupId?: string;
   groupTargets?: string[];
-}> {
+  notifyGroupOnEvents?: boolean;
+  botInfo?: {
+    userId?: string;
+    basicId?: string;
+    displayName?: string;
+    error?: string;
+  } | null;
+  quota?: {
+    type?: string;
+    value?: number;
+    totalUsage?: number;
+    error?: string;
+  } | null;
+  groupChecks?: Array<{
+    groupId: string;
+    length?: number;
+    validFormat?: boolean;
+    ok: boolean;
+    status: number;
+    groupName?: string;
+    error?: string;
+  }>;
+}
+
+export async function fetchLineBridgeStatus(): Promise<LineBridgeStatus> {
   const tryFetchJson = async (url: string) => {
     const res = await fetch(url);
     if (!res.ok) return null;
@@ -746,6 +785,13 @@ export async function fetchLineBridgeStatus(): Promise<{
       groupTargets: Array.isArray(data?.groupTargets)
         ? data.groupTargets.map((x: unknown) => String(x))
         : [DEFAULT_LINE_GROUP_ID],
+      notifyGroupOnEvents:
+        typeof data?.notifyGroupOnEvents === 'boolean'
+          ? data.notifyGroupOnEvents
+          : true,
+      botInfo: data?.botInfo ?? null,
+      quota: data?.quota ?? null,
+      groupChecks: Array.isArray(data?.groupChecks) ? data.groupChecks : [],
     };
   } catch {
     return {

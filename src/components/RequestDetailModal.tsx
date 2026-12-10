@@ -40,6 +40,7 @@ import {
   canSupervisorActAsDeptHead,
   isHrApproverUser,
   isItOfficerUser,
+  isSuperAdminIdentity,
 } from '../lib/roles';
 import {
   buildFormalEmailForRequestSnapshot,
@@ -196,22 +197,24 @@ export const RequestDetailModal: React.FC<RequestDetailModalProps> = ({
       ? 'รอฝ่ายบุคคล / เจ้าหน้าที่ IT (SAT0417) อนุมัติ'
       : statusMeta.label;
 
+  const userIsSuperAdmin = isSuperAdminIdentity(dbUser);
+
   const canApproveCurrentStep =
     dbUser &&
     ((request.status === 'pending_dept_head' &&
       canSupervisorActAsDeptHead(dbUser, request.requesterDepartment)) ||
       (request.status === 'pending_hr' &&
         (isHrApproverUser(dbUser) ||
-          dbUser.role === 'admin' ||
+          userIsSuperAdmin ||
           (isItRequest && isItOfficerUser(dbUser)))) ||
       (request.status === 'pending_manager' &&
-        (dbUser.role === 'manager' || dbUser.role === 'admin')));
+        (dbUser.role === 'manager' || userIsSuperAdmin)));
 
   const canConfirmReceipt =
     dbUser &&
     !isFingerScanRequest &&
     request.status === 'approved' &&
-    (request.requesterUid === dbUser.uid || dbUser.role === 'admin');
+    (request.requesterUid === dbUser.uid || userIsSuperAdmin);
 
   const canWriteItComment =
     Boolean(dbUser) &&
@@ -219,7 +222,7 @@ export const RequestDetailModal: React.FC<RequestDetailModalProps> = ({
     request.status !== 'rejected' &&
     (isItOfficerUser(dbUser) ||
       isHrApproverUser(dbUser) ||
-      dbUser?.role === 'admin');
+      userIsSuperAdmin);
 
   const handleSaveItComment = async () => {
     if (!dbUser) return;
