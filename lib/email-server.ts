@@ -120,6 +120,64 @@ function classifySmtpError(
   };
 }
 
+function resolveSmtpEnvConfig(): {
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUser: string;
+  smtpPass: string;
+  smtpFrom: string;
+  isConfigured: boolean;
+} {
+  const smtpUser = String(
+    process.env.SMTP_USER ||
+      process.env.GMAIL_USER ||
+      process.env.EMAIL_USER ||
+      ''
+  ).trim();
+  const explicitHost = String(process.env.SMTP_HOST || '').trim();
+  const lowerUser = smtpUser.toLowerCase();
+  const inferredHost = explicitHost
+    ? explicitHost
+    : lowerUser.endsWith('@gmail.com') || lowerUser.endsWith('@googlemail.com')
+    ? 'smtp.gmail.com'
+    : lowerUser.endsWith('@outlook.com') ||
+      lowerUser.endsWith('@hotmail.com') ||
+      lowerUser.endsWith('@live.com') ||
+      lowerUser.endsWith('@suminoaapico.com')
+    ? 'smtp.office365.com'
+    : '';
+  const smtpPort = Number(process.env.SMTP_PORT || '587') || 587;
+  const smtpSecure =
+    String(process.env.SMTP_SECURE || '').trim().toLowerCase() === 'true' ||
+    smtpPort === 465;
+  const rawPass = String(
+    process.env.SMTP_PASS ||
+      process.env.GMAIL_APP_PASSWORD ||
+      process.env.GMAIL_PASS ||
+      process.env.EMAIL_PASS ||
+      ''
+  );
+  const smtpPass = normalizeSmtpPassword(inferredHost, rawPass);
+  const smtpFrom = sanitizeHeaderValue(
+    process.env.SMTP_FROM ||
+      (smtpUser ? `SUMINO AAPICO DocFlow <${smtpUser}>` : ''),
+    200
+  );
+  const isConfigured = Boolean(
+    inferredHost && smtpFrom && (!smtpUser || smtpPass)
+  );
+  return {
+    smtpHost: inferredHost,
+    smtpPort,
+    smtpSecure,
+    smtpUser,
+    smtpPass,
+    smtpFrom,
+    isConfigured,
+  };
+}
+
 export function getEmailStatusSummary(): EmailStatusSummary {
   const resendKey = String(process.env.RESEND_API_KEY || '').trim();
   if (resendKey) {
@@ -139,26 +197,15 @@ export function getEmailStatusSummary(): EmailStatusSummary {
     };
   }
 
-  const smtpHost = String(process.env.SMTP_HOST || '').trim();
-  const smtpPort = Number(process.env.SMTP_PORT || '587') || 587;
-  const smtpUser = String(process.env.SMTP_USER || '').trim();
-  const smtpPass = normalizeSmtpPassword(
-    smtpHost,
-    String(process.env.SMTP_PASS || '')
-  );
-  const smtpFrom = sanitizeHeaderValue(
-    process.env.SMTP_FROM || smtpUser || '',
-    200
-  );
-
-  if (smtpHost && smtpFrom && (!smtpUser || smtpPass)) {
+  const smtp = resolveSmtpEnvConfig();
+  if (smtp.isConfigured) {
     return {
       ok: true,
       configured: true,
       provider: 'smtp',
-      fromAddress: smtpFrom,
-      smtpHost,
-      smtpPort,
+      fromAddress: smtp.smtpFrom,
+      smtpHost: smtp.smtpHost,
+      smtpPort: smtp.smtpPort,
     };
   }
 
@@ -315,23 +362,17 @@ export async function dispatchEmailViaServer(
     }
   }
 
-  const smtpHost = String(process.env.SMTP_HOST || '').trim();
-  const smtpPort = Number(process.env.SMTP_PORT || '587') || 587;
-  const smtpSecure =
-    String(process.env.SMTP_SECURE || '').trim().toLowerCase() === 'true' ||
-    smtpPort === 465;
-  const smtpUser = String(process.env.SMTP_USER || '').trim();
-  const smtpPass = normalizeSmtpPassword(
+  const {
     smtpHost,
-    String(process.env.SMTP_PASS || '')
-  );
-  const smtpFrom = sanitizeHeaderValue(
-    process.env.SMTP_FROM ||
-      (smtpUser ? `DocFlow TH <${smtpUser}>` : ''),
-    200
-  );
+    smtpPort,
+    smtpSecure,
+    smtpUser,
+    smtpPass,
+    smtpFrom,
+    isConfigured: smtpConfigured,
+  } = resolveSmtpEnvConfig();
 
-  if (smtpHost && smtpFrom && (!smtpUser || smtpPass)) {
+  if (smtpConfigured) {
     try {
       const transporter = nodemailer.createTransport({
         host: smtpHost,

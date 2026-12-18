@@ -660,35 +660,54 @@ export function buildFormalEmailOutput(
   const detailLinesEn = detailPairsEn.map((r) => `• ${r.label}: ${r.value}`);
 
   const body = [
-    '=== [ภาษาไทย / THAI] ===',
+    `=== [${params.docNumber}] ${formTitleTh} / ${formTitleEn} ===`,
     salutationTh,
     '',
     introTh,
     '',
-    'รายละเอียดคำร้องเอกสาร:',
-    ...detailLinesTh,
+    `• เลขที่เอกสาร (Doc No.): ${params.docNumber}`,
+    `• แบบฟอร์ม (Form): ${params.formType} - ${formTitleTh}`,
+    `• ผู้ยื่นคำร้อง (Requester): ${params.requesterName}${empTagTh}`,
+    `• แผนก (Department): ${params.requesterDepartment}`,
+    `• ช่องทางรับเอกสาร (Delivery): ${deliveryLabelTh}`,
+    `• วันเวลา (Timestamp): ${formattedDateTh}`,
+    ...(summaryLines.length > 0
+      ? summaryLines.map((l) => `• ${l.th}`)
+      : []),
+    ...(params.relatedRecipientsText
+      ? [`• ผู้เกี่ยวข้องที่แจ้ง (Related Recipients): ${params.relatedRecipientsText}`]
+      : []),
+    ...(params.customNote ? [`• หมายเหตุ (Note): ${params.customNote}`] : []),
     '',
     closingTh,
     '',
+    `[ กดเข้าระบบเพื่อตรวจสอบ / พิจารณาอนุมัติ ]`,
+    actionUrl,
+    '',
     '------------------------------------------------------------',
-    '=== [ENGLISH] ===',
     salutationEn,
     '',
     introEn,
     '',
-    'Document Request Details:',
-    ...detailLinesEn,
+    `• Document No.: ${params.docNumber}`,
+    `• Form: ${params.formType} - ${formTitleEn}`,
+    `• Requester: ${params.requesterName}${empTagEn}`,
+    `• Department: ${params.requesterDepartment}`,
+    `• Delivery: ${deliveryLabelEn}`,
+    `• Date/Time: ${formattedDateEn}`,
+    ...(summaryLines.length > 0
+      ? summaryLines.map((l) => `• ${l.en}`)
+      : []),
+    ...(params.relatedRecipientsText
+      ? [`• Related Recipients: ${params.relatedRecipientsText}`]
+      : []),
     '',
     closingEn,
     '',
-    '------------------------------------------------------------',
-    '[ ลิงก์เข้าสู่ระบบเพื่อดำเนินการ / System Access Links ]',
-    `• กดเข้าระบบเพื่ออนุมัติ / Direct Approval Link: ${actionUrl}`,
-    `• หน้าหลักระบบคำร้อง / Portal Home: ${portalUrl}`,
+    `Direct Approval Link: ${actionUrl}`,
+    `Portal Home: ${portalUrl}`,
     '',
-    'ขอแสดงความนับถือ / Best Regards,',
-    'ระบบจัดการคำร้องเอกสารอิเล็กทรอนิกส์ (DocFlow TH)',
-    'บริษัท ซูมิโน อาปิโก (ไทยแลนด์) จำกัด | SUMINO AAPICO (Thailand) Co.,Ltd.',
+    'SUMINO AAPICO (Thailand) Co.,Ltd. · DocFlow TH System',
   ]
     .join('\n')
     .slice(0, 4850);
@@ -723,8 +742,8 @@ export function buildFormalEmailOutput(
         const valColor = isDocRow ? docTheme.accent : '#0F172A';
         const valWeight = isDocRow ? '800' : '600';
         return `<tr>
-          <td style="padding:7px 12px;border-bottom:1px solid #E2E8F0;color:#64748B;font-size:12px;width:160px;vertical-align:top;">${escapeHtml(row.label)}</td>
-          <td style="padding:7px 12px;border-bottom:1px solid #E2E8F0;color:${valColor};font-size:13px;font-weight:${valWeight};vertical-align:top;">${escapeHtml(row.value)}</td>
+          <td style="padding:8px 12px;border-bottom:1px solid #E2E8F0;color:#64748B;font-size:12px;width:150px;vertical-align:top;background-color:#F8FAFC;">${escapeHtml(row.label)}</td>
+          <td style="padding:8px 12px;border-bottom:1px solid #E2E8F0;color:${valColor};font-size:13px;font-weight:${valWeight};vertical-align:top;background-color:#FFFFFF;">${escapeHtml(row.value)}</td>
         </tr>`;
       })
       .join('');
@@ -753,9 +772,9 @@ export function buildFormalEmailOutput(
           </td>
         </tr>
 
-        <!-- Body -->
+        <!-- Body Content -->
         <tr>
-          <td style="padding:20px 22px;color:#0F172A;font-size:13px;line-height:1.65;">
+          <td style="padding:22px;color:#0F172A;font-size:13px;line-height:1.65;">
             <!-- Status Callout Strip -->
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:${statusTheme.statusBg};border-left:4px solid ${statusTheme.statusColor};border-radius:8px;margin-bottom:14px;">
               <tr>
@@ -780,26 +799,26 @@ export function buildFormalEmailOutput(
             <div style="font-size:14px;font-weight:700;color:#0F172A;margin-bottom:6px;">${escapeHtml(salutationTh)}</div>
             <p style="margin:0 0 12px 0;color:#334155;font-size:13px;">${escapeHtml(introTh)}</p>
 
-            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;background-color:#F8FAFC;margin-bottom:12px;">
+            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border:1px solid #CBD5E1;border-radius:8px;overflow:hidden;margin-bottom:14px;">
               <tbody>${renderFlexTableRows(detailPairsTh, true)}</tbody>
             </table>
-            <p style="margin:0 0 16px 0;color:#334155;font-size:13px;">${escapeHtml(closingTh)}</p>
+            <p style="margin:0 0 18px 0;color:#334155;font-size:13px;">${escapeHtml(closingTh)}</p>
 
             <!-- Primary Action Buttons -->
-            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:18px 0;">
+            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:16px 0 20px 0;">
               <tr>
                 <td align="center">
                   <table role="presentation" cellspacing="0" cellpadding="0" border="0">
                     <tr>
-                      <td align="center" bgcolor="${ctaBg}" style="border-radius:10px;">
-                        <a href="${escapeHtml(actionUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:13px 26px;font-size:14px;font-weight:800;color:#FFFFFF;text-decoration:none;border-radius:10px;">
-                          &#10003; ${escapeHtml(ctaLabelTh)} / ${escapeHtml(ctaLabelEn)} &rarr;
+                      <td align="center" bgcolor="${ctaBg}" style="border-radius:10px;box-shadow:0 4px 12px rgba(4,120,87,0.25);">
+                        <a href="${escapeHtml(actionUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:14px 28px;font-size:15px;font-weight:800;color:#FFFFFF;text-decoration:none;border-radius:10px;letter-spacing:0.3px;">
+                          &#10003; ${escapeHtml(ctaLabelTh)} &rarr;
                         </a>
                       </td>
                     </tr>
                     <tr>
                       <td align="center" style="padding-top:10px;">
-                        <a href="${escapeHtml(portalUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:8px 18px;font-size:12px;font-weight:700;color:${docTheme.headerBg};background-color:${docTheme.softBg};border:1px solid #CBD5E1;text-decoration:none;border-radius:8px;">
+                        <a href="${escapeHtml(portalUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:7px 16px;font-size:11px;font-weight:700;color:#475569;background-color:#F1F5F9;border:1px solid #CBD5E1;text-decoration:none;border-radius:6px;">
                           เปิดหน้าหลักระบบคำร้อง (DocFlow TH Portal)
                         </a>
                       </td>
@@ -811,27 +830,24 @@ export function buildFormalEmailOutput(
 
             <hr style="border:none;border-top:1px dashed #CBD5E1;margin:18px 0;" />
 
-            <!-- English Section -->
+            <!-- English Summary Section -->
             <div style="font-size:11px;font-weight:800;color:#0369A1;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">English Summary</div>
             <div style="font-size:14px;font-weight:700;color:#0F172A;margin-bottom:6px;">${escapeHtml(salutationEn)}</div>
-            <p style="margin:0 0 12px 0;color:#334155;font-size:13px;">${escapeHtml(introEn)}</p>
-            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;background-color:#F8FAFC;margin-bottom:12px;">
+            <p style="margin:0 0 10px 0;color:#334155;font-size:13px;">${escapeHtml(introEn)}</p>
+            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border:1px solid #CBD5E1;border-radius:8px;overflow:hidden;margin-bottom:12px;">
               <tbody>${renderFlexTableRows(detailPairsEn, true)}</tbody>
             </table>
-            <p style="margin:0 0 14px 0;color:#334155;font-size:13px;">${escapeHtml(closingEn)}</p>
+            <p style="margin:0 0 10px 0;color:#334155;font-size:13px;">${escapeHtml(closingEn)}</p>
           </td>
         </tr>
 
-        <!-- Flex Card Footer -->
+        <!-- Footer -->
         <tr>
-          <td style="background-color:#F8FAFC;border-top:1px solid #E2E8F0;padding:14px 22px;font-size:11px;color:#475569;">
-            <div style="margin-bottom:6px;word-break:break-all;">
-              <strong>ลิงก์อนุมัติ / เปิดเอกสาร:</strong> <a href="${escapeHtml(actionUrl)}" style="color:${docTheme.headerBg};font-weight:700;">${escapeHtml(actionUrl)}</a>
+          <td style="background-color:#F8FAFC;border-top:1px solid #E2E8F0;padding:14px 22px;font-size:11px;color:#64748B;">
+            <div style="margin-bottom:4px;word-break:break-all;">
+              <strong>ลิงก์อนุมัติ / Open Link:</strong> <a href="${escapeHtml(actionUrl)}" style="color:${docTheme.headerBg};font-weight:700;">${escapeHtml(actionUrl)}</a>
             </div>
-            <div style="margin-bottom:8px;word-break:break-all;">
-              <strong>เข้าสู่ระบบหลัก:</strong> <a href="${escapeHtml(portalUrl)}" style="color:${docTheme.headerBg};">${escapeHtml(portalUrl)}</a>
-            </div>
-            <div style="border-top:1px solid #E2E8F0;padding-top:8px;color:#64748B;">
+            <div style="border-top:1px solid #E2E8F0;padding-top:8px;margin-top:6px;color:#475569;">
               <strong>SUMINO AAPICO (Thailand) Co.,Ltd.</strong> · ระบบจัดการคำร้องเอกสารอิเล็กทรอนิกส์ (DocFlow TH)
             </div>
           </td>

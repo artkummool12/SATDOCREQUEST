@@ -108,6 +108,7 @@ export const ProfileSettingsView: React.FC = () => {
     ok: boolean;
     message: string;
   } | null>(null);
+  const [copiedEnvKey, setCopiedEnvKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (dbUser) {
@@ -210,6 +211,16 @@ export const ProfileSettingsView: React.FC = () => {
       await navigator.clipboard.writeText(LINE_OA_ID);
       setCopiedOaId(true);
       window.setTimeout(() => setCopiedOaId(false), 2000);
+    } catch {
+      // fallback ignore
+    }
+  };
+
+  const handleCopyEnvText = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedEnvKey(key);
+      window.setTimeout(() => setCopiedEnvKey(null), 2000);
     } catch {
       // fallback ignore
     }
@@ -1030,6 +1041,77 @@ export const ProfileSettingsView: React.FC = () => {
                       : 'ผลการทดสอบ: เซิร์ฟเวอร์ปฏิเสธการส่งอีเมล'}
                   </div>
                   <div>{testEmailResult.message}</div>
+                </div>
+              </div>
+            )}
+
+            {(!emailStatus?.configured || (testEmailResult && !testEmailResult.ok)) && (
+              <div className="border border-amber-200 bg-amber-50/70 rounded-lg p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-amber-950">
+                    ขั้นตอนตั้งค่าให้เว็บ Netlify (sat-docummentrequest.netlify.app) ส่งอีเมลอัตโนมัติได้ทันที
+                  </div>
+                  <a
+                    href="https://myaccount.google.com/apppasswords"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-white border border-blue-200 rounded-md hover:bg-blue-50"
+                  >
+                    <span>สร้าง Google App Password 16 หลัก</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+                <ol className="list-decimal pl-4 space-y-1 text-amber-900 leading-relaxed">
+                  <li>
+                    เปิด{' '}
+                    <span className="font-semibold">
+                      Netlify Dashboard → เลือกไซต์ → Site configuration → Environment variables → Add a variable
+                    </span>
+                  </li>
+                  <li>เพิ่มตัวแปรด้านล่างนี้ให้ครบ (หรือเลือกใส่แค่ <span className="font-mono font-bold">SMTP_USER</span> + <span className="font-mono font-bold">SMTP_PASS</span> ก็ได้ ระบบตรวจจับ Gmail ให้เอง):</li>
+                </ol>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {[
+                    { key: 'SMTP_HOST', value: 'smtp.gmail.com' },
+                    { key: 'SMTP_PORT', value: '587' },
+                    { key: 'SMTP_USER', value: 'info.suminoaapico@gmail.com' },
+                    { key: 'SMTP_FROM', value: 'SUMINO AAPICO DocFlow <info.suminoaapico@gmail.com>' },
+                  ].map((item) => (
+                    <div
+                      key={item.key}
+                      className="flex items-center justify-between gap-2 bg-white border border-amber-200 rounded px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0 font-mono text-[11px] truncate">
+                        <span className="font-bold text-slate-900">{item.key}</span>
+                        <span className="text-slate-400"> = </span>
+                        <span className="text-blue-900">{item.value}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyEnvText(item.key, item.value)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded shrink-0"
+                      >
+                        {copiedEnvKey === item.key ? (
+                          <Check className="w-3 h-3 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedEnvKey === item.key ? 'คัดลอกแล้ว' : 'คัดลอก'}</span>
+                      </button>
+                    </div>
+                  ))}
+                  <div className="sm:col-span-2 flex items-center justify-between gap-2 bg-white border border-amber-300 rounded px-2.5 py-1.5">
+                    <div className="font-mono text-[11px]">
+                      <span className="font-bold text-slate-900">SMTP_PASS</span>
+                      <span className="text-slate-400"> = </span>
+                      <span className="text-amber-800">
+                        รหัสผ่าน App Password 16 หลักของบัญชี Gmail (เช่น abcd efgh ijkl mnop)
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div className="text-[11px] text-amber-900 font-medium">
+                  3. หลังบันทึกตัวแปรใน Netlify แล้ว กด <span className="font-bold">Deploys → Trigger deploy → Clear cache and deploy site</span> 1 ครั้ง แล้วกลับมาทดสอบส่งอีเมลด้านบนครับ
                 </div>
               </div>
             )}
