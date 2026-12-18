@@ -423,7 +423,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       autoFocus
                       value={loginInput}
                       onChange={(e) => setLoginInput(e.target.value)}
-                      placeholder="เช่น duangrat.t@suminoaapico.com หรือ SAT0009"
+                      placeholder="เช่น name.l@suminoaapico.com หรือ SAT0001"
                       className="w-full border border-slate-300 rounded-lg pl-9 pr-3 py-2.5 text-sm font-medium text-slate-900 focus:outline-none focus:border-blue-800"
                     />
                   </div>
