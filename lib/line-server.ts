@@ -873,14 +873,44 @@ function samePrimaryDepartmentServer(deptA?: string | null, deptB?: string | nul
 const SERVER_CORPORATE_EMAILS: Record<string, string> = {
   SAT0009: 'duangrat.t@suminoaapico.com',
   SAT0011: 'thitaporn.j@suminoaapico.com',
-  SAT0016: 'akekarin.s@suminoaapico.com',
+  SAT0015: 'sat_production@suminoaapico.com',
+  SAT0016: 'akkerin.s@suminoaapico.com',
+  SAT0047: 'nattawan.suminoaapico@gmail.com',
+  SAT0079: 'pclcenter@hotmail.com',
   SAT0085: 'ekkaphop.p@suminoaapico.com',
+  SAT0106: 'supachai.suminoaapico@gmail.com',
   SAT0107: 'jirawan.i@suminoaapico.com',
+  SAT0163: 'spring.suminoaapico@hotmail.com',
   SAT0164: 'wassana.f@suminoaapico.com',
   SAT0214: 'benjawan.t@suminoaapico.com',
+  SAT0217: 'sat_qaqc@suminoaapico.com',
   SAT0247: 'thanawuth.p@suminoaapico.com',
+  SAT0257: 'qaqc-sat@outlook.com',
+  SAT0260: 'chualadda_M@hotmail.com',
+  SAT0288: 'pcl3.sat@suminoaapico.com',
   SAT0312: 'kitsana.a@suminoaapico.com',
+  SAT0325: 'yenrude.b@suminoaapico.com',
+  SAT0394: 'satpcl@suminoaapico.com',
+  SAT0403: 'sasiwimol.c@suminoaapico.com',
+  SAT0406: 'jariya.p@suminoaapico.com',
+  SAT0413: 'sat_production@suminoaapico.com',
+  SAT0416: 'satsales@suminoaapico.com',
   SAT0417: 'admin.it@suminoaapico.com',
+  SAT0418: 'calibation@suminoaapico.com',
+  SAT0433: 'satpur@suminoaapico.com',
+  SAT0448: 'pcl2.sat@suminoaapico.com',
+  SAT0451: 'sat_interpreter@suminoaapico.com',
+  SAT0458: 'thanaporn.k@suminoaapico.com',
+  SAT0490: 'pe@suminoaapico.com',
+  SAT0492: 'nakazawa.t@suminoaapico.com',
+  SAT0502: 'satpcl@suminoaapico.com',
+  SAT0505: 'lalana.k@suminoaapico.com',
+  SAT0513: 'sat_production@suminoaapico.com',
+  SAT0595: 'satpcl@suminoaapico.com',
+  SAT0608: 'liutom66@suminoaapico.com',
+  SAT0615: 'konishi.y@suminoaapico.com',
+  SAT0618: 'sat_production2@suminoaapico.com',
+  SAT0627: 'sat_interpreter@suminoaapico.com',
 };
 
 function resolveRoleServer(
@@ -911,8 +941,9 @@ function resolveRoleServer(
     code === 'SAT0009' ||
     code === 'SAT0406' ||
     mail === 'duangrat.t@suminoaapico.com' ||
+    mail === 'jariya.p@suminoaapico.com' ||
     (/\bhr\b|hr\/ga|ฝ่ายบุคคล|ทรัพยากรบุคคล/i.test(String(department || '')) &&
-      !/\bdriver\b|\boperator\b|\btechnician\b/i.test(pos) &&
+      !/\bdriver\b|\boperator\b|\btechnician\b|\binterpreter\b|\bsafety\b/i.test(pos) &&
       (/\b(?:hr|general affairs|senior officer)\b/i.test(pos) || normalized === 'hr'))
   ) {
     return 'hr';
@@ -933,7 +964,8 @@ function isHrUserServer(user: Record<string, any>): boolean {
     code === 'SAT0406' ||
     uid === 'EMP:SAT0009' ||
     uid === 'EMP:SAT0406' ||
-    email === 'duangrat.t@suminoaapico.com'
+    email === 'duangrat.t@suminoaapico.com' ||
+    email === 'jariya.p@suminoaapico.com'
   ) {
     return true;
   }
@@ -943,7 +975,7 @@ function isHrUserServer(user: Record<string, any>): boolean {
     (/\bhr\b|hr\/ga|ฝ่ายบุคคล|ทรัพยากรบุคคล/i.test(dept)) &&
     user.role !== 'dept_head' &&
     user.role !== 'manager' &&
-    !/\bdriver\b|\boperator\b|\btechnician\b/i.test(pos) &&
+    !/\bdriver\b|\boperator\b|\btechnician\b|\binterpreter\b|\bsafety\b/i.test(pos) &&
     /\b(?:hr|general affairs|senior officer)\b/i.test(pos)
   );
 }

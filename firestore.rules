@@ -232,6 +232,26 @@ service cloud.firestore {
         ]);
     }
 
+    function isValidAdminEdit() {
+      return isValidStatus(incoming().status)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'formData',
+          'deliveryMethod',
+          'requesterEmployeeCode',
+          'requesterName',
+          'requesterEmail',
+          'requesterDepartment',
+          'status',
+          'rejectedBy',
+          'rejectedReason',
+          'rejectedAt',
+          'itComment',
+          'itCommentBy',
+          'itCommentAt',
+          'updatedAt'
+        ]);
+    }
+
     function isValidApprovalLog(data) {
       return data.keys().hasAll(['requestId', 'actorUid', 'actorName', 'actorRole', 'action', 'createdAt'])
         && data.keys().hasOnly(['requestId', 'actorUid', 'actorName', 'actorRole', 'action', 'comment', 'signatureUrl', 'createdAt'])
@@ -239,7 +259,7 @@ service cloud.firestore {
         && data.actorUid is string && data.actorUid.size() <= 128
         && data.actorName is string && data.actorName.size() <= 200
         && data.actorRole is string && data.actorRole.size() <= 40
-        && data.action in ['submitted', 'approved_dept_head', 'approved_hr', 'approved_manager', 'received', 'rejected']
+        && data.action in ['submitted', 'approved_dept_head', 'approved_hr', 'approved_manager', 'received', 'rejected', 'edited']
         && (!('comment' in data) || data.comment == null || (data.comment is string && data.comment.size() <= 1000))
         && isValidOptionalSig(data, 'signatureUrl')
         && data.createdAt is string && data.createdAt.size() <= 64;
@@ -363,33 +383,37 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && (
           isAdmin()
-          || isValidTransition(existing().status, incoming().status, existing().formType)
+          || (
+            isValidTransition(existing().status, incoming().status, existing().formType)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status',
+              'updatedAt',
+              'deptHeadUid',
+              'deptHeadName',
+              'deptHeadSignatureUrl',
+              'deptHeadApprovedAt',
+              'hrUid',
+              'hrName',
+              'hrSignatureUrl',
+              'hrApprovedAt',
+              'managerUid',
+              'managerName',
+              'managerSignatureUrl',
+              'managerApprovedAt',
+              'receiptSignatureUrl',
+              'receivedAt',
+              'rejectedBy',
+              'rejectedReason',
+              'rejectedAt',
+              'itComment',
+              'itCommentBy',
+              'itCommentAt'
+            ])
+          )
           || isValidItCommentUpdate()
-        )
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'status',
-          'updatedAt',
-          'deptHeadUid',
-          'deptHeadName',
-          'deptHeadSignatureUrl',
-          'deptHeadApprovedAt',
-          'hrUid',
-          'hrName',
-          'hrSignatureUrl',
-          'hrApprovedAt',
-          'managerUid',
-          'managerName',
-          'managerSignatureUrl',
-          'managerApprovedAt',
-          'receiptSignatureUrl',
-          'receivedAt',
-          'rejectedBy',
-          'rejectedReason',
-          'rejectedAt',
-          'itComment',
-          'itCommentBy',
-          'itCommentAt'
-        ]);
+          || isValidAdminEdit()
+        );
+      allow delete: if isValidId(requestId);
 
       match /logs/{logId} {
         allow get: if isValidId(requestId) && isValidId(logId);
@@ -399,6 +423,7 @@ service cloud.firestore {
           && isValidApprovalLog(incoming())
           && incoming().requestId == requestId
           && exists(/databases/$(database)/documents/requests/$(requestId));
+        allow delete: if isValidId(requestId) && isValidId(logId);
       }
     }
 
@@ -406,12 +431,14 @@ service cloud.firestore {
       allow get: if isValidId(notificationId);
       allow list: if true;
       allow create: if isValidId(notificationId) && isValidNotification(incoming());
+      allow delete: if isValidId(notificationId);
     }
 
     match /line_notifications/{notificationId} {
       allow get: if isValidId(notificationId);
       allow list: if true;
       allow create: if isValidId(notificationId) && isValidLineNotification(incoming());
+      allow delete: if isValidId(notificationId);
     }
   }
 }

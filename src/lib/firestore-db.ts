@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -26,12 +27,16 @@ import {
   getUserAccessLevel,
   isHrApproverUser,
   isItOfficerUser,
+  isOwnRequest,
   isSuperAdminIdentity,
   isSupervisorLedDepartment,
   resolveRoleFromPosition,
   samePrimaryDepartment,
 } from './roles';
-import { buildFormalEmailOutput } from './email-templates';
+import {
+  buildFormalEmailOutput,
+  type EmailTemplateStage,
+} from './email-templates';
 import {
   APP_PUBLIC_URL,
   DEFAULT_LINE_GROUP_ID,
@@ -40,6 +45,7 @@ import {
   dispatchLineFlexToServer,
   type LineFlexEventType,
 } from './line-flex';
+import { extractEnglishName } from './name-utils';
 import type {
   AppUser,
   ApprovalLog,
@@ -332,6 +338,57 @@ export async function findEmployeeByCode(
   }
 }
 
+const EMAIL_LOGIN_ALIASES: Record<string, string> = {
+  'akekarin.s@suminoaapico.com': 'akkerin.s@suminoaapico.com',
+  'yenrudee.b@suminoaapico.com': 'yenrude.b@suminoaapico.com',
+  'calibration@suminoaapico.com': 'calibation@suminoaapico.com',
+};
+
+export function normalizeLookupEmail(raw: string): string {
+  const clean = String(raw || '').trim().toLowerCase();
+  return EMAIL_LOGIN_ALIASES[clean] || clean;
+}
+
+export async function findEmployeesByEmail(
+  emailInput: string
+): Promise<EmployeeDirectoryRecord[]> {
+  const normalized = normalizeLookupEmail(emailInput);
+  if (!normalized || !normalized.includes('@')) return [];
+
+  await ensureInitialEmployeesSeeded();
+
+  try {
+    const allEmployees = await listEmployees();
+    const matched = allEmployees.filter((emp) => {
+      const empMail = normalizeLookupEmail(String(emp.email || ''));
+      return empMail === normalized;
+    });
+    if (matched.length > 0) {
+      return matched;
+    }
+  } catch {
+    // fallback to static seed if list fails
+  }
+
+  return CORPORATE_EMPLOYEES.filter(
+    (s) => normalizeLookupEmail(s.email || '') === normalized
+  ).map((s) => ({
+    id: s.empNo,
+    empNo: s.empNo,
+    nameTh: s.nameTh,
+    department: s.department,
+    division: s.division,
+    position: s.position,
+    role: s.role,
+    email: s.email ?? null,
+    lineUserId: null,
+    lineDisplayName: null,
+    linePictureUrl: null,
+    lineLinkedAt: null,
+    createdAt: '',
+  }));
+}
+
 export async function upsertEmployees(
   items: EmployeeInput[]
 ): Promise<{ importedCount: number; records: EmployeeDirectoryRecord[] }> {
@@ -471,6 +528,41 @@ async function resolveHydratedSignature(
           return s;
         }
       }
+      // Recover from any past request submitted by this employeeCode
+      const reqByCodeSnap = await getDocs(
+        query(
+          collection(db, 'requests'),
+          where('requesterEmployeeCode', '==', cleanCode),
+          limit(5)
+        )
+      );
+      for (const d of reqByCodeSnap.docs) {
+        const s = d.data()?.requesterSignatureUrl;
+        if (s) {
+          cacheSignatureLocal(uid, s, cleanCode);
+          return s;
+        }
+      }
+    } catch {
+      // ignore fallback lookup errors
+    }
+  }
+  if (uid) {
+    try {
+      const reqByUidSnap = await getDocs(
+        query(
+          collection(db, 'requests'),
+          where('requesterUid', '==', uid),
+          limit(5)
+        )
+      );
+      for (const d of reqByUidSnap.docs) {
+        const s = d.data()?.requesterSignatureUrl;
+        if (s) {
+          cacheSignatureLocal(uid, s, cleanCode);
+          return s;
+        }
+      }
     } catch {
       // ignore fallback lookup errors
     }
@@ -496,15 +588,18 @@ export async function getUserProfile(uid: string): Promise<AppUser | null> {
         { merge: true }
       ).catch(() => {});
     }
-    // Auto-upgrade super admin identities (e.g. SAT0417 / admin.it@suminoaapico.com)
+    // Sync super admin vs manager identities (e.g. only SAT0417 / admin.it@suminoaapico.com is admin)
     const expectedRole = resolveRoleFromPosition(
       user.position,
       user.role,
       user.department,
       { uid: user.uid, employeeCode: user.employeeCode, email: user.email }
     );
-    if (expectedRole === 'admin' && user.role !== 'admin') {
-      user.role = 'admin';
+    if (
+      (expectedRole === 'admin' && user.role !== 'admin') ||
+      (user.role === 'admin' && expectedRole !== 'admin')
+    ) {
+      user.role = expectedRole;
       const preferredEmail = resolvePreferredCorporateEmail(
         null,
         user.email,
@@ -515,7 +610,7 @@ export async function getUserProfile(uid: string): Promise<AppUser | null> {
       }
       void setDoc(
         doc(db, 'users', user.uid),
-        { ...snap.data(), role: 'admin', email: user.email },
+        { ...snap.data(), role: expectedRole, email: user.email },
         { merge: true }
       ).catch(() => {});
     }
@@ -616,12 +711,20 @@ export async function getOrCreateFirebaseUser(
     fbUser.displayName || email.split('@')[0] || 'พนักงาน',
     200
   );
-  const emailLower = email.toLowerCase();
+  const emailLower = normalizeLookupEmail(email);
   const isSat0417Email = emailLower === 'admin.it@suminoaapico.com';
   const isAdminEmail =
     emailLower === 'it.sumino.apico@gmail.com' ||
     isSat0417Email ||
     /^admin(\.|_|-|$)/i.test(email.split('@')[0] || '');
+
+  const matchedCorporateList = emailLower
+    ? await findEmployeesByEmail(emailLower).catch(() => [])
+    : [];
+  const matchedCorporate =
+    matchedCorporateList.find((m) => m.empNo === 'SAT0394') ||
+    matchedCorporateList[0] ||
+    null;
 
   try {
     const userRef = doc(db, 'users', uid);
@@ -631,13 +734,34 @@ export async function getOrCreateFirebaseUser(
     if (existingSnap.exists()) {
       const current = existingSnap.data();
       const empCode = clampString(
-        current.employeeCode || (isSat0417Email ? 'SAT0417' : ''),
+        current.employeeCode ||
+          matchedCorporate?.empNo ||
+          (isSat0417Email ? 'SAT0417' : ''),
         32
       );
+      const deptFromCorporate = matchedCorporate
+        ? matchedCorporate.division
+          ? `${matchedCorporate.department} (${matchedCorporate.division})`
+          : matchedCorporate.department
+        : '';
+      const resolvedPos = clampString(
+        current.position ||
+          matchedCorporate?.position ||
+          (isSat0417Email ? 'IT Officer' : 'พนักงาน'),
+        120
+      );
+      const resolvedDept = clampString(
+        current.department ||
+          deptFromCorporate ||
+          (isSat0417Email
+            ? 'Administration (HR/GA)'
+            : 'ฝ่ายทรัพยากรบุคคลและธุรการ'),
+        120
+      );
       const posRole = resolveRoleFromPosition(
-        current.position,
-        current.role,
-        current.department,
+        resolvedPos,
+        current.role || matchedCorporate?.role,
+        resolvedDept,
         { uid, employeeCode: empCode, email }
       );
       const nextRole: UserRole =
@@ -651,26 +775,20 @@ export async function getOrCreateFirebaseUser(
       const payload: Record<string, any> = {
         uid,
         name: clampString(
-          current.name || (isSat0417Email ? 'นายกิตติ์ธนา คำมูล' : displayName),
+          current.name ||
+            matchedCorporate?.nameTh ||
+            (isSat0417Email ? 'นายกิตติ์ธนา คำมูล' : displayName),
           200
         ),
         email,
         employeeCode: empCode,
-        position: clampString(
-          current.position || (isSat0417Email ? 'IT Officer' : 'พนักงาน'),
-          120
-        ),
-        department: clampString(
-          current.department ||
-            (isSat0417Email
-              ? 'Administration (HR/GA)'
-              : 'ฝ่ายทรัพยากรบุคคลและธุรการ'),
-          120
-        ),
+        position: resolvedPos,
+        department: resolvedDept,
         role:
           posRole === 'admin' ||
           posRole === 'dept_head' ||
           posRole === 'hr' ||
+          posRole === 'manager' ||
           isAdminEmail
             ? nextRole
             : (current.role as UserRole) || 'employee',
@@ -679,11 +797,15 @@ export async function getOrCreateFirebaseUser(
       if (recoveredSig) {
         payload.signatureUrl = recoveredSig;
       }
-      if (current.lineUserId) {
-        payload.lineUserId = current.lineUserId;
-        payload.lineDisplayName = current.lineDisplayName ?? null;
-        payload.linePictureUrl = current.linePictureUrl ?? null;
-        payload.lineLinkedAt = current.lineLinkedAt ?? null;
+      const lineUserId = current.lineUserId || matchedCorporate?.lineUserId || null;
+      if (lineUserId) {
+        payload.lineUserId = lineUserId;
+        payload.lineDisplayName =
+          current.lineDisplayName ?? matchedCorporate?.lineDisplayName ?? null;
+        payload.linePictureUrl =
+          current.linePictureUrl ?? matchedCorporate?.linePictureUrl ?? null;
+        payload.lineLinkedAt =
+          current.lineLinkedAt ?? matchedCorporate?.lineLinkedAt ?? null;
       }
 
       await setDoc(userRef, payload);
@@ -692,38 +814,49 @@ export async function getOrCreateFirebaseUser(
 
     const usersSnap = await getDocs(collection(db, 'users'));
     const isFirstUser = usersSnap.empty;
+    const seedEmp =
+      matchedCorporate ||
+      (isSat0417Email
+        ? await findEmployeeByCode('SAT0417').catch(() => null)
+        : null);
+    const defaultEmpCode = seedEmp?.empNo || (isSat0417Email ? 'SAT0417' : '');
+    const defaultDept = seedEmp
+      ? seedEmp.division
+        ? `${seedEmp.department} (${seedEmp.division})`
+        : seedEmp.department
+      : isSat0417Email
+      ? 'Administration (HR/GA)'
+      : 'ฝ่ายทรัพยากรบุคคลและธุรการ';
+    const defaultPosition =
+      seedEmp?.position ||
+      (isSat0417Email
+        ? 'IT Officer'
+        : isFirstUser || isAdminEmail
+        ? 'Administrator'
+        : 'พนักงาน');
     const defaultRole: UserRole =
-      isFirstUser || isAdminEmail ? 'admin' : 'employee';
-    const seedEmp = isSat0417Email ? await findEmployeeByCode('SAT0417').catch(() => null) : null;
-    const defaultEmpCode = isSat0417Email ? 'SAT0417' : '';
+      isFirstUser || isAdminEmail
+        ? 'admin'
+        : resolveRoleFromPosition(defaultPosition, seedEmp?.role, defaultDept, {
+            uid,
+            employeeCode: defaultEmpCode,
+            email,
+          });
     const recoveredSig =
       (await resolveHydratedSignature(uid, defaultEmpCode, null)) ||
       readCachedSignatureLocal(uid, defaultEmpCode);
 
     const payload: Record<string, any> = {
       uid,
-      name: clampString(seedEmp?.nameTh || (isSat0417Email ? 'นายกิตติ์ธนา คำมูล' : displayName), 200),
+      name: clampString(
+        seedEmp?.nameTh ||
+          (isSat0417Email ? 'นายกิตติ์ธนา คำมูล' : displayName),
+        200
+      ),
       email,
       employeeCode: defaultEmpCode,
-      position: clampString(
-        seedEmp?.position ||
-          (isSat0417Email
-            ? 'IT Officer'
-            : isFirstUser || isAdminEmail
-            ? 'Administrator'
-            : 'พนักงาน'),
-        120
-      ),
-      department: clampString(
-        seedEmp
-          ? seedEmp.division
-            ? `${seedEmp.department} (${seedEmp.division})`
-            : seedEmp.department
-          : isSat0417Email
-          ? 'Administration (HR/GA)'
-          : 'ฝ่ายทรัพยากรบุคคลและธุรการ',
-        120
-      ),
+      position: clampString(defaultPosition, 120),
+      department: clampString(defaultDept, 120),
       role: defaultRole,
       createdAt: nowIso,
     };
@@ -924,6 +1057,31 @@ export async function updateUserProfile(
               ...empUserSnap.data(),
               signatureUrl: nextSig,
             });
+          } else if (nextSig) {
+            const emp = await findEmployeeByCode(nextCode);
+            if (emp) {
+              const deptLabel = emp.division
+                ? `${emp.department} (${emp.division})`
+                : emp.department || 'ทั่วไป';
+              await setDoc(empUserRef, {
+                uid: empUid,
+                name: clampString(emp.nameTh || nextName, 200),
+                email: clampString(
+                  resolvePreferredCorporateEmail(emp.email, payload.email, nextCode),
+                  200
+                ),
+                employeeCode: nextCode,
+                position: clampString(emp.position || nextPosition, 120),
+                department: clampString(deptLabel, 120),
+                role: resolveRoleFromPosition(emp.position, emp.role, deptLabel, {
+                  empNo: nextCode,
+                  employeeCode: nextCode,
+                  email: emp.email,
+                }),
+                signatureUrl: nextSig,
+                createdAt: new Date().toISOString(),
+              });
+            }
           }
         }
         const linkedSnap = await getDocs(
@@ -1128,7 +1286,14 @@ export async function linkLineAccountToEmployee(
           position: clampString(updatedEmp.position, 120),
           department: clampString(deptLabel, 120),
           role:
-            altRaw.role === 'admin' ? 'admin' : resolvedRole,
+            isSuperAdminIdentity({
+              uid: altRaw.uid || alsoSyncUid,
+              employeeCode: emp.empNo,
+              email: altRaw.email,
+              position: updatedEmp.position,
+            })
+              ? 'admin'
+              : resolvedRole,
           createdAt: String(altRaw.createdAt || nowIso),
           ...lineFields,
         };
@@ -1295,7 +1460,14 @@ export async function adminUpdateEmployeeLineId(
         const raw = d.data();
         await setDoc(doc(db, 'users', d.id), {
           ...raw,
-          role: raw.role === 'admin' ? 'admin' : resolvedRole,
+          role: isSuperAdminIdentity({
+            uid: d.id,
+            employeeCode: emp.empNo,
+            email: raw.email,
+            position: emp.position,
+          })
+            ? 'admin'
+            : resolvedRole,
           ...linePatch,
         }).catch(() => {});
       }
@@ -1474,6 +1646,20 @@ export async function getRequestDetail(
   }
 }
 
+export interface EmailSubmitDispatchResult {
+  attempted: boolean;
+  sent: boolean;
+  deliveryStatus: 'sent' | 'partial' | 'mailto_fallback' | 'failed';
+  configured: boolean;
+  provider: 'resend' | 'smtp' | 'none';
+  acceptedEmails: string[];
+  failedEmails: string[];
+  recipientEmails: string[];
+  message: string;
+  errorCode?: string;
+  mailtoHref?: string;
+}
+
 export async function createDocumentRequest(
   user: AppUser,
   payload: {
@@ -1481,8 +1667,10 @@ export async function createDocumentRequest(
     formData: Record<string, any>;
     deliveryMethod: DeliveryMethod;
     signatureUrl: string;
+    sendRequesterCopy?: boolean;
+    requesterCopyEmail?: string;
   }
-): Promise<DocumentRequest> {
+): Promise<DocumentRequest & { emailDispatchResult?: EmailSubmitDispatchResult }> {
   const sigUrl = validateSignatureSize(payload.signatureUrl);
   if (!sigUrl) {
     throw new Error('กรุณาลงลายมือชื่ออิเล็กทรอนิกส์ก่อนส่งคำร้อง');
@@ -1492,11 +1680,20 @@ export async function createDocumentRequest(
   const docNumber = generateDocNumber();
   const nowIso = new Date().toISOString();
 
-  const resolvedName =
-    typeof payload.formData.fullName === 'string' &&
-    payload.formData.fullName.trim()
-      ? clampString(payload.formData.fullName, 200)
-      : clampString(user.name, 200);
+  const rawFormName =
+    payload.formType === 'F-HR-029'
+      ? `${String(payload.formData.firstName || '').trim()} ${String(
+          payload.formData.lastName || ''
+        ).trim()}`.trim() || String(payload.formData.fullName || '').trim()
+      : payload.formType === 'ADV-PCV'
+      ? String(payload.formData.payTo || payload.formData.fullName || '').trim()
+      : String(payload.formData.fullName || '').trim();
+  const preferredEnglishName =
+    extractEnglishName(rawFormName) ||
+    rawFormName ||
+    extractEnglishName(user.name) ||
+    user.name;
+  const resolvedName = clampString(preferredEnglishName, 200);
   const resolvedDept =
     typeof payload.formData.department === 'string' &&
     payload.formData.department.trim()
@@ -1507,10 +1704,21 @@ export async function createDocumentRequest(
     payload.formData.employeeCode.trim()
       ? payload.formData.employeeCode.trim().toUpperCase().slice(0, 32)
       : clampString(user.employeeCode, 32);
+  const resolvedRequesterEmail = clampString(
+    resolvePreferredCorporateEmail(
+      typeof payload.formData.email === 'string' ? payload.formData.email : null,
+      user.email,
+      resolvedEmpCode
+    ),
+    200
+  );
 
-  const sanitizedFormData = sanitizeForFirestore({
+  const sanitizedFormData: Record<string, any> = sanitizeForFirestore({
     ...payload.formData,
+    fullName: resolvedName,
+    ...(payload.formType === 'ADV-PCV' ? { payTo: resolvedName } : {}),
     employeeCode: resolvedEmpCode,
+    email: resolvedRequesterEmail,
   });
 
   const reqDocData = {
@@ -1519,7 +1727,7 @@ export async function createDocumentRequest(
     requesterUid: clampString(user.uid, 128),
     requesterEmployeeCode: resolvedEmpCode || null,
     requesterName: resolvedName,
-    requesterEmail: clampString(user.email, 200),
+    requesterEmail: resolvedRequesterEmail,
     requesterDepartment: resolvedDept,
     formData: sanitizedFormData,
     deliveryMethod: payload.deliveryMethod || 'pdf',
@@ -1559,13 +1767,254 @@ export async function createDocumentRequest(
 
   const reqObj = docToRequest(requestId, reqDocData);
 
-  // Create formal department-supervisor approval request email non-blocking
-  void createFormalStageEmailNotification({
-    req: reqObj,
-    stage: 'pending_dept_head',
-    nowIso,
-    excludeUid: user.uid,
-  });
+  const runSubmitEmails = async (): Promise<EmailSubmitDispatchResult> => {
+    const tickedRecipients = Array.isArray(sanitizedFormData.notifyRecipients)
+      ? (sanitizedFormData.notifyRecipients as Array<{
+          email?: string;
+          name?: string;
+        }>)
+      : [];
+    const tickedEmails = Array.isArray(sanitizedFormData.notifyRecipientEmails)
+      ? (sanitizedFormData.notifyRecipientEmails as string[])
+      : [];
+    const userCustomNote =
+      typeof sanitizedFormData.notifyCustomNote === 'string' &&
+      sanitizedFormData.notifyCustomNote.trim()
+        ? sanitizedFormData.notifyCustomNote.trim()
+        : undefined;
+
+    const acceptedSet = new Set<string>();
+    const failedSet = new Set<string>();
+    const intendedSet = new Set<string>();
+    let configured = false;
+    let provider: 'resend' | 'smtp' | 'none' = 'none';
+    let lastErrorMessage = '';
+    let lastErrorCode: string | undefined;
+    let fallbackMailtoHref: string | undefined;
+
+    const stageNotif = await createFormalStageEmailNotification({
+      req: reqObj,
+      stage: 'pending_dept_head',
+      nowIso,
+      excludeUid: user.uid,
+    });
+
+    const stageEmails = String(stageNotif?.recipientEmail || '')
+      .split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter((e) => e && !e.endsWith('@suminoaapico.local'));
+
+    const stageDispatch = stageNotif?._dispatchResult;
+    if (stageDispatch) {
+      configured = configured || stageDispatch.configured;
+      if (stageDispatch.provider !== 'none') provider = stageDispatch.provider;
+      stageEmails.forEach((e) => intendedSet.add(e));
+      if (stageDispatch.sent) {
+        stageDispatch.acceptedEmails.forEach((e) =>
+          acceptedSet.add(e.trim().toLowerCase())
+        );
+      } else {
+        stageEmails.forEach((e) => failedSet.add(e));
+        if (stageDispatch.message) lastErrorMessage = stageDispatch.message;
+        if (stageDispatch.errorCode) lastErrorCode = stageDispatch.errorCode;
+      }
+      if (!fallbackMailtoHref && stageDispatch.mailtoHref) {
+        fallbackMailtoHref = stageDispatch.mailtoHref;
+      }
+    }
+
+    const alreadySentEmails = new Set(stageEmails);
+    const extraRecipients: Array<{ email: string; name: string }> = [];
+    const seenExtra = new Set<string>();
+
+    for (const r of tickedRecipients) {
+      const mail = String(r?.email || '').trim().toLowerCase();
+      if (!mail || mail.endsWith('@suminoaapico.local')) continue;
+      if (alreadySentEmails.has(mail) || seenExtra.has(mail)) continue;
+      seenExtra.add(mail);
+      extraRecipients.push({
+        email: mail,
+        name: String(r?.name || mail).trim(),
+      });
+    }
+    for (const rawMail of tickedEmails) {
+      const mail = String(rawMail || '').trim().toLowerCase();
+      if (!mail || mail.endsWith('@suminoaapico.local')) continue;
+      if (alreadySentEmails.has(mail) || seenExtra.has(mail)) continue;
+      seenExtra.add(mail);
+      extraRecipients.push({ email: mail, name: mail });
+    }
+
+    if (extraRecipients.length > 0) {
+      try {
+        const extraRes = await sendCustomBilingualEmailNotification({
+          req: reqObj,
+          recipients: extraRecipients,
+          sender: user,
+          stageMode: 'notify',
+          customNote: userCustomNote,
+        });
+        configured = configured || extraRes.configured;
+        if (extraRes.provider !== 'none') provider = extraRes.provider;
+        extraRecipients.forEach((r) => intendedSet.add(r.email.toLowerCase()));
+        if (extraRes.serverSent) {
+          extraRes.acceptedEmails.forEach((e) =>
+            acceptedSet.add(e.trim().toLowerCase())
+          );
+        } else {
+          extraRecipients.forEach((r) => failedSet.add(r.email.toLowerCase()));
+          if (extraRes.message) lastErrorMessage = extraRes.message;
+          if (extraRes.errorCode) lastErrorCode = extraRes.errorCode;
+        }
+        fallbackMailtoHref = extraRes.mailtoHref || fallbackMailtoHref;
+      } catch (err: any) {
+        console.error('Failed to notify extra ticked email recipients:', err);
+        extraRecipients.forEach((r) => {
+          intendedSet.add(r.email.toLowerCase());
+          failedSet.add(r.email.toLowerCase());
+        });
+        lastErrorMessage = err?.message || lastErrorMessage;
+      }
+    }
+
+    const wantRequesterCopy = payload.sendRequesterCopy !== false;
+    const rawCopyMail = String(
+      payload.requesterCopyEmail ||
+        sanitizedFormData.notifyRequesterEmail ||
+        resolvedRequesterEmail ||
+        ''
+    )
+      .trim()
+      .toLowerCase();
+    const validCopyMail =
+      rawCopyMail &&
+      rawCopyMail.includes('@') &&
+      !rawCopyMail.endsWith('@suminoaapico.local')
+        ? rawCopyMail
+        : '';
+
+    if (
+      wantRequesterCopy &&
+      validCopyMail &&
+      !alreadySentEmails.has(validCopyMail) &&
+      !seenExtra.has(validCopyMail)
+    ) {
+      intendedSet.add(validCopyMail);
+      try {
+        const copyNote = userCustomNote
+          ? `สำเนาอีเมลยืนยันการยื่นคำร้องสำหรับผู้ยื่นเอกสาร (Requester Confirmation Copy) · ${userCustomNote}`
+          : 'สำเนาอีเมลยืนยันการยื่นคำร้องสำหรับผู้ยื่นเอกสาร (Requester Confirmation Copy)';
+        const copyRes = await sendCustomBilingualEmailNotification({
+          req: reqObj,
+          recipients: [{ email: validCopyMail, name: resolvedName }],
+          sender: user,
+          stageMode: 'notify',
+          customNote: copyNote,
+        });
+        configured = configured || copyRes.configured;
+        if (copyRes.provider !== 'none') provider = copyRes.provider;
+        if (copyRes.serverSent) {
+          copyRes.acceptedEmails.forEach((e) =>
+            acceptedSet.add(e.trim().toLowerCase())
+          );
+        } else {
+          failedSet.add(validCopyMail);
+          if (copyRes.message) lastErrorMessage = copyRes.message;
+          if (copyRes.errorCode) lastErrorCode = copyRes.errorCode;
+        }
+        fallbackMailtoHref = fallbackMailtoHref || copyRes.mailtoHref;
+      } catch (err: any) {
+        console.error('Failed to send requester confirmation email:', err);
+        failedSet.add(validCopyMail);
+        lastErrorMessage = err?.message || lastErrorMessage;
+      }
+    }
+
+    const acceptedEmails = Array.from(acceptedSet);
+    const recipientEmails = Array.from(intendedSet);
+    const failedEmails = Array.from(failedSet).filter(
+      (e) => !acceptedSet.has(e)
+    );
+
+    if (recipientEmails.length === 0) {
+      return {
+        attempted: false,
+        sent: false,
+        deliveryStatus: 'mailto_fallback',
+        configured,
+        provider,
+        acceptedEmails: [],
+        failedEmails: [],
+        recipientEmails: [],
+        message: 'ไม่พบอีเมลองค์กรผู้รับที่สามารถจัดส่งได้',
+        mailtoHref: fallbackMailtoHref,
+      };
+    }
+
+    if (acceptedEmails.length > 0 && failedEmails.length === 0) {
+      return {
+        attempted: true,
+        sent: true,
+        deliveryStatus: 'sent',
+        configured: true,
+        provider,
+        acceptedEmails,
+        failedEmails: [],
+        recipientEmails,
+        message: `ส่งการ์ด Flex อีเมลเรียบร้อยแล้วไปยัง: ${acceptedEmails.join(', ')}`,
+        mailtoHref: fallbackMailtoHref,
+      };
+    }
+
+    if (acceptedEmails.length > 0 && failedEmails.length > 0) {
+      return {
+        attempted: true,
+        sent: true,
+        deliveryStatus: 'partial',
+        configured,
+        provider,
+        acceptedEmails,
+        failedEmails,
+        recipientEmails,
+        message: `ส่งสำเร็จไปยัง ${acceptedEmails.join(', ')} (ไม่สำเร็จ: ${failedEmails.join(', ')} — ${lastErrorMessage || 'โปรดลองส่งซ้ำ'})`,
+        errorCode: lastErrorCode,
+        mailtoHref: fallbackMailtoHref,
+      };
+    }
+
+    const allRecipientsDraft = buildFormalEmailOutput({
+      requestId: reqObj.id,
+      docNumber: reqObj.docNumber,
+      formType: reqObj.formType,
+      requesterName: reqObj.requesterName,
+      requesterEmployeeCode: reqObj.requesterEmployeeCode,
+      requesterDepartment: reqObj.requesterDepartment,
+      deliveryMethod: reqObj.deliveryMethod,
+      formData: reqObj.formData,
+      stage: 'notify',
+      currentStatus: reqObj.status,
+      recipientName: 'ผู้เกี่ยวข้องทุกท่าน / Related Recipients',
+      recipientEmail: recipientEmails.join(','),
+      customNote: userCustomNote,
+      createdAt: nowIso,
+    });
+
+    return {
+      attempted: true,
+      sent: false,
+      deliveryStatus: configured ? 'failed' : 'mailto_fallback',
+      configured,
+      provider,
+      acceptedEmails: [],
+      failedEmails,
+      recipientEmails,
+      message:
+        lastErrorMessage ||
+        'ยังไม่สามารถส่งอีเมลผ่านเซิร์ฟเวอร์อัตโนมัติได้ สามารถกดเปิดส่งผ่าน Outlook / แอปเมลได้ทันที',
+      errorCode: lastErrorCode,
+      mailtoHref: allRecipientsDraft.mailtoHref,
+    };
+  };
 
   // Trigger targeted private LINE Flex notification non-blocking
   void dispatchTargetedWorkflowLine({
@@ -1577,7 +2026,44 @@ export async function createDocumentRequest(
     extraText: JSON.stringify(sanitizedFormData),
   });
 
-  return reqObj;
+  let emailDispatchResult: EmailSubmitDispatchResult | undefined;
+  try {
+    emailDispatchResult = await Promise.race<EmailSubmitDispatchResult>([
+      runSubmitEmails(),
+      new Promise<EmailSubmitDispatchResult>((resolve) =>
+        window.setTimeout(
+          () =>
+            resolve({
+              attempted: true,
+              sent: false,
+              deliveryStatus: 'failed',
+              configured: true,
+              provider: 'smtp',
+              acceptedEmails: [],
+              failedEmails: [],
+              recipientEmails: [],
+              message:
+                'การเชื่อมต่อเซิร์ฟเวอร์อีเมลใช้เวลานานกว่าปกติ — สามารถตรวจสอบประวัติหรือกดส่งซ้ำในหน้ารายละเอียดเอกสารได้',
+            }),
+          10000
+        )
+      ),
+    ]);
+  } catch (err: any) {
+    emailDispatchResult = {
+      attempted: true,
+      sent: false,
+      deliveryStatus: 'failed',
+      configured: true,
+      provider: 'none',
+      acceptedEmails: [],
+      failedEmails: [],
+      recipientEmails: [],
+      message: err?.message || 'เกิดข้อผิดพลาดในการส่งอีเมลอัตโนมัติ',
+    };
+  }
+
+  return Object.assign(reqObj, { emailDispatchResult });
 }
 
 export async function processApprovalAction(
@@ -1952,6 +2438,156 @@ export async function updateItRequestComment(
   }
 }
 
+export async function updateDocumentRequestAsAdmin(
+  id: string,
+  actor: AppUser,
+  payload: {
+    formData: Record<string, any>;
+    deliveryMethod: DeliveryMethod;
+    requesterName?: string;
+    requesterEmployeeCode?: string | null;
+    requesterDepartment?: string;
+    requesterEmail?: string;
+    status?: RequestStatus;
+    editNote?: string;
+  }
+): Promise<void> {
+  if (!isSuperAdminIdentity(actor)) {
+    throw new Error(
+      'เฉพาะ Super Admin (SAT0417) เท่านั้นที่สามารถแก้ไขรายการคำร้องได้'
+    );
+  }
+
+  const reqRef = doc(db, 'requests', id);
+  let current: DocumentRequest;
+  try {
+    const snap = await getDoc(reqRef);
+    if (!snap.exists()) {
+      throw new Error('ไม่พบเอกสารคำร้อง');
+    }
+    current = docToRequest(snap.id, snap.data());
+  } catch (error) {
+    if (error instanceof Error && error.message === 'ไม่พบเอกสารคำร้อง') {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.GET, `requests/${id}`);
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextDept = clampString(
+    payload.requesterDepartment ??
+      payload.formData?.department ??
+      current.requesterDepartment,
+    120
+  );
+  const nextEmpCodeRaw =
+    payload.requesterEmployeeCode !== undefined
+      ? payload.requesterEmployeeCode
+      : typeof payload.formData?.employeeCode === 'string'
+      ? payload.formData.employeeCode
+      : current.requesterEmployeeCode;
+  const nextEmpCode = nextEmpCodeRaw
+    ? String(nextEmpCodeRaw).trim().toUpperCase().slice(0, 32)
+    : null;
+  const rawNameInput = String(
+    payload.requesterName ??
+      (current.formType === 'F-HR-029'
+        ? `${payload.formData?.firstName || ''} ${payload.formData?.lastName || ''}`.trim() ||
+          payload.formData?.fullName
+        : current.formType === 'ADV-PCV'
+        ? payload.formData?.payTo || payload.formData?.fullName
+        : payload.formData?.fullName) ??
+      current.requesterName
+  ).trim();
+  const nextName = clampString(
+    extractEnglishName(rawNameInput) || rawNameInput || current.requesterName,
+    200
+  );
+  const nextEmail = clampString(
+    payload.requesterEmail ??
+      payload.formData?.email ??
+      current.requesterEmail,
+    200
+  );
+
+  const sanitizedFormData = sanitizeForFirestore({
+    ...payload.formData,
+    fullName: nextName,
+    ...(current.formType === 'ADV-PCV' ? { payTo: nextName } : {}),
+    ...(nextEmpCode ? { employeeCode: nextEmpCode } : {}),
+    department: nextDept,
+    email: nextEmail,
+  });
+
+  const nextStatus: RequestStatus = payload.status || current.status;
+
+  try {
+    await updateDoc(reqRef, {
+      formData: sanitizedFormData,
+      deliveryMethod: payload.deliveryMethod || current.deliveryMethod,
+      requesterName: nextName,
+      requesterEmployeeCode: nextEmpCode,
+      requesterDepartment: nextDept,
+      requesterEmail: nextEmail,
+      status: nextStatus,
+      updatedAt: nowIso,
+    });
+
+    const logId = createId('log');
+    await setDoc(doc(db, 'requests', id, 'logs', logId), {
+      requestId: id,
+      actorUid: clampString(actor.uid, 128),
+      actorName: clampString(actor.name, 200),
+      actorRole: clampString(actor.role, 40),
+      action: 'edited',
+      comment: clampString(
+        payload.editNote?.trim() ||
+          `แก้ไขข้อมูลเอกสารคำร้องโดย Super Admin (${actor.employeeCode || actor.name})`,
+        1000
+      ),
+      createdAt: nowIso,
+    }).catch(() => {});
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `requests/${id}`);
+  }
+}
+
+export async function deleteDocumentRequestAsAdmin(
+  id: string,
+  actor: AppUser
+): Promise<void> {
+  if (!isSuperAdminIdentity(actor)) {
+    throw new Error(
+      'เฉพาะ Super Admin (SAT0417) เท่านั้นที่สามารถลบรายการคำร้องได้'
+    );
+  }
+
+  const reqRef = doc(db, 'requests', id);
+  try {
+    const [logsSnap, emailSnap, lineSnap] = await Promise.all([
+      getDocs(collection(db, 'requests', id, 'logs')).catch(() => null),
+      getDocs(
+        query(collection(db, 'email_notifications'), where('requestId', '==', id))
+      ).catch(() => null),
+      getDocs(
+        query(collection(db, 'line_notifications'), where('requestId', '==', id))
+      ).catch(() => null),
+    ]);
+
+    const deleteTasks: Promise<void>[] = [];
+    logsSnap?.docs.forEach((d) => deleteTasks.push(deleteDoc(d.ref)));
+    emailSnap?.docs.forEach((d) => deleteTasks.push(deleteDoc(d.ref)));
+    lineSnap?.docs.forEach((d) => deleteTasks.push(deleteDoc(d.ref)));
+    if (deleteTasks.length > 0) {
+      await Promise.all(deleteTasks);
+    }
+
+    await deleteDoc(reqRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `requests/${id}`);
+  }
+}
+
 export async function listEmailNotifications(
   user: AppUser
 ): Promise<EmailNotification[]> {
@@ -2001,7 +2637,7 @@ export interface EmailRecipientCandidate {
   email: string;
 }
 
-async function listDirectoryEmailCandidates(): Promise<
+export async function listDirectoryEmailCandidates(): Promise<
   EmailRecipientCandidate[]
 > {
   const [empSnap, usersSnap] = await Promise.all([
@@ -2020,7 +2656,10 @@ async function listDirectoryEmailCandidates(): Promise<
       uid: `emp:${seed.empNo}`,
       empNo: seed.empNo,
       name: seed.nameTh,
-      role: resolveRoleFromPosition(seed.position, seed.role, dept),
+      role: resolveRoleFromPosition(seed.position, seed.role, dept, {
+        empNo: seed.empNo,
+        email: seed.email,
+      }),
       position: seed.position,
       department: dept,
       division: seed.division.toLowerCase(),
@@ -2043,7 +2682,11 @@ async function listDirectoryEmailCandidates(): Promise<
         uid: `emp:${empNo}`,
         empNo,
         name: String(data.nameTh || empNo),
-        role: resolveRoleFromPosition(data.position, data.role, dept),
+        role: resolveRoleFromPosition(data.position, data.role, dept, {
+          empNo,
+          employeeCode: empNo,
+          email,
+        }),
         position: String(data.position || ''),
         department: dept,
         division: division.toLowerCase(),
@@ -2070,7 +2713,8 @@ async function listDirectoryEmailCandidates(): Promise<
         role: resolveRoleFromPosition(
           String(data.position || existing?.position || ''),
           String(data.role || existing?.role || 'employee'),
-          dept
+          dept,
+          { uid, employeeCode: empNo || existing?.empNo, email }
         ),
         position: String(data.position || existing?.position || ''),
         department: dept,
@@ -2081,7 +2725,172 @@ async function listDirectoryEmailCandidates(): Promise<
     });
   }
 
-  return Array.from(byKey.values());
+  return Array.from(byKey.values()).sort((a, b) =>
+    `${a.department} ${a.empNo}`.localeCompare(`${b.department} ${b.empNo}`)
+  );
+}
+
+export interface EmailBridgeStatus {
+  ok: boolean;
+  configured: boolean;
+  provider: 'resend' | 'smtp' | 'none';
+  fromAddress: string | null;
+  smtpHost?: string | null;
+  smtpPort?: number | null;
+}
+
+export async function fetchEmailBridgeStatus(): Promise<EmailBridgeStatus> {
+  const tryGet = async (url: string) => {
+    const res = await fetch(url, { method: 'GET' });
+    const ct = String(res.headers.get('content-type') || '').toLowerCase();
+    const raw = await res.text().catch(() => '');
+    if (!ct.includes('application/json') && !raw.trim().startsWith('{')) {
+      return null;
+    }
+    try {
+      return JSON.parse(raw) as EmailBridgeStatus;
+    } catch {
+      return null;
+    }
+  };
+  try {
+    const primary = await tryGet('/api/email/status');
+    if (primary) return primary;
+    const netlify = await tryGet('/.netlify/functions/email-send');
+    if (netlify) return netlify;
+  } catch {
+    // ignore
+  }
+  return {
+    ok: false,
+    configured: false,
+    provider: 'none',
+    fromAddress: null,
+    smtpHost: null,
+    smtpPort: null,
+  };
+}
+
+export async function dispatchEmailToServerEndpoint(payload: {
+  to: string[];
+  cc?: string[];
+  replyTo?: string;
+  subject: string;
+  text: string;
+  html?: string;
+}): Promise<{
+  ok: boolean;
+  configured: boolean;
+  sent: boolean;
+  provider: 'resend' | 'smtp' | 'none';
+  deliveryStatus: 'sent' | 'mailto_fallback' | 'failed';
+  acceptedEmails: string[];
+  message: string;
+  errorCode?: string;
+}> {
+  const tryPost = async (url: string) => {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const ct = String(res.headers.get('content-type') || '').toLowerCase();
+    const raw = await res.text().catch(() => '');
+    let json: Record<string, any> | null = null;
+    if (ct.includes('application/json') || raw.trim().startsWith('{')) {
+      try {
+        json = JSON.parse(raw);
+      } catch {
+        json = null;
+      }
+    }
+    return { status: res.status, ok: res.ok, json };
+  };
+
+  try {
+    let result = await tryPost('/api/email/send');
+    if (!result.json || result.status === 404 || result.status === 405) {
+      const fnResult = await tryPost('/.netlify/functions/email-send').catch(
+        () => null
+      );
+      if (fnResult && fnResult.json) {
+        result = fnResult;
+      }
+    }
+    if (result.json) {
+      return {
+        ok: Boolean(result.json.ok),
+        configured: Boolean(result.json.configured),
+        sent: Boolean(result.json.sent),
+        provider: result.json.provider || 'none',
+        deliveryStatus:
+          result.json.deliveryStatus ||
+          (result.json.sent ? 'sent' : 'mailto_fallback'),
+        acceptedEmails: Array.isArray(result.json.acceptedEmails)
+          ? result.json.acceptedEmails
+          : [],
+        message: String(result.json.message || ''),
+        errorCode:
+          typeof result.json.errorCode === 'string'
+            ? result.json.errorCode
+            : undefined,
+      };
+    }
+  } catch {
+    // ignore network failure and fall back to mailto
+  }
+
+  return {
+    ok: true,
+    configured: false,
+    sent: false,
+    provider: 'none',
+    deliveryStatus: 'mailto_fallback',
+    acceptedEmails: [],
+    message:
+      'บันทึกประวัติอีเมลเรียบร้อย สามารถกดเปิดส่งผ่าน Outlook/Mailto ได้ทันที',
+  };
+}
+
+function chunkRecipientPairs(
+  recipients: Array<{ email: string; name: string }>,
+  maxFieldLen = 190
+): Array<{ emailsText: string; namesText: string }> {
+  const chunks: Array<{ emailsText: string; namesText: string }> = [];
+  let curEmails: string[] = [];
+  let curNames: string[] = [];
+
+  for (const r of recipients) {
+    const email = clampString(r.email, 180);
+    const name = clampString(r.name || email, 120);
+    if (!email) continue;
+
+    const nextEmails = [...curEmails, email].join(', ');
+    const nextNames = [...curNames, name].join(', ');
+    if (
+      curEmails.length > 0 &&
+      (nextEmails.length > maxFieldLen || nextNames.length > maxFieldLen)
+    ) {
+      chunks.push({
+        emailsText: curEmails.join(', '),
+        namesText: curNames.join(', '),
+      });
+      curEmails = [email];
+      curNames = [name];
+    } else {
+      curEmails.push(email);
+      curNames.push(name);
+    }
+  }
+
+  if (curEmails.length > 0) {
+    chunks.push({
+      emailsText: curEmails.join(', '),
+      namesText: curNames.join(', '),
+    });
+  }
+
+  return chunks;
 }
 
 export async function resolveEmailRecipientsForStage(params: {
@@ -2216,7 +3025,10 @@ export async function resolveEmailRecipientsForStage(params: {
     )
   );
 
-  if (emails.length === 0 && (params.stage === 'approved' || params.stage === 'rejected')) {
+  if (
+    emails.length === 0 &&
+    (params.stage === 'approved' || params.stage === 'rejected')
+  ) {
     const reqMail = String(params.req.requesterEmail || '').trim();
     if (reqMail) emails.push(reqMail);
     if (params.req.requesterName) names.push(params.req.requesterName);
@@ -2237,7 +3049,21 @@ export async function createFormalStageEmailNotification(params: {
   comment?: string;
   nowIso?: string;
   excludeUid?: string;
-}): Promise<EmailNotification | null> {
+}): Promise<
+  | (EmailNotification & {
+      _dispatchResult?: {
+        sent: boolean;
+        configured: boolean;
+        deliveryStatus: 'sent' | 'mailto_fallback' | 'failed';
+        provider: 'resend' | 'smtp' | 'none';
+        acceptedEmails: string[];
+        message: string;
+        errorCode?: string;
+        mailtoHref: string;
+      };
+    })
+  | null
+> {
   const sentAt = params.nowIso || new Date().toISOString();
   const recipients = await resolveEmailRecipientsForStage({
     req: params.req,
@@ -2245,12 +3071,16 @@ export async function createFormalStageEmailNotification(params: {
     excludeUid: params.excludeUid,
   });
 
-  const recipientEmail = clampString(
-    recipients.emails.join(', ') ||
-      params.req.requesterEmail ||
-      'duangrat.t@suminoaapico.com',
-    200
-  );
+  const emailList =
+    recipients.emails.length > 0
+      ? recipients.emails
+      : [
+          params.req.requesterEmail &&
+          !params.req.requesterEmail.endsWith('@suminoaapico.local')
+            ? params.req.requesterEmail
+            : 'duangrat.t@suminoaapico.com',
+        ];
+  const recipientEmail = clampString(emailList.join(', '), 200);
   const recipientName = clampString(
     recipients.names.join(', ') ||
       (params.stage === 'pending_dept_head'
@@ -2271,12 +3101,25 @@ export async function createFormalStageEmailNotification(params: {
     deliveryMethod: params.req.deliveryMethod,
     formData: params.req.formData,
     stage: params.stage,
+    currentStatus: params.req.status,
     recipientName,
     recipientEmail,
     recipientPositionLabel: recipients.positionLabel,
     actorName: params.actorName,
     comment: params.comment,
     createdAt: sentAt,
+  });
+
+  const serverRes = await dispatchEmailToServerEndpoint({
+    to: emailList,
+    replyTo:
+      params.req.requesterEmail &&
+      !params.req.requesterEmail.endsWith('@suminoaapico.local')
+        ? params.req.requesterEmail
+        : undefined,
+    subject: draft.subject,
+    text: draft.body,
+    html: draft.htmlBody,
   });
 
   const notifId = createId('notif');
@@ -2291,17 +3134,152 @@ export async function createFormalStageEmailNotification(params: {
     stage: clampString(params.stage, 40),
     subject: clampString(draft.subject, 300),
     body: clampString(draft.body, 5000),
-    status: 'sent' as const,
+    status: (serverRes.sent ? 'sent' : 'pending') as 'sent' | 'pending',
     sentAt,
   };
 
   try {
     await setDoc(doc(db, 'email_notifications', notifId), recordData);
-    return { id: notifId, ...recordData };
+    return {
+      id: notifId,
+      ...recordData,
+      _dispatchResult: {
+        sent: serverRes.sent,
+        configured: serverRes.configured,
+        deliveryStatus: serverRes.deliveryStatus,
+        provider: serverRes.provider,
+        acceptedEmails: serverRes.acceptedEmails,
+        message: serverRes.message,
+        errorCode: serverRes.errorCode,
+        mailtoHref: draft.mailtoHref,
+      },
+    };
   } catch (error) {
     console.error('Failed to persist formal email notification:', error);
     return null;
   }
+}
+
+export async function sendCustomBilingualEmailNotification(params: {
+  req: DocumentRequest;
+  recipients: Array<{ email: string; name: string }>;
+  sender?: AppUser | null;
+  stageMode?: EmailTemplateStage;
+  customNote?: string;
+}): Promise<{
+  serverSent: boolean;
+  configured: boolean;
+  provider: 'resend' | 'smtp' | 'none';
+  deliveryStatus: 'sent' | 'mailto_fallback' | 'failed';
+  errorCode?: string;
+  message: string;
+  acceptedEmails: string[];
+  loggedCount: number;
+  mailtoHref: string;
+  draft: ReturnType<typeof buildFormalEmailOutput>;
+}> {
+  const cleanPairs: Array<{ email: string; name: string }> = [];
+  const seenEmails = new Set<string>();
+  for (const item of params.recipients) {
+    const cleanEmail = String(item.email || '').trim();
+    const key = cleanEmail.toLowerCase();
+    if (!cleanEmail || cleanEmail.endsWith('@suminoaapico.local')) continue;
+    if (seenEmails.has(key)) continue;
+    seenEmails.add(key);
+    cleanPairs.push({
+      email: cleanEmail,
+      name: String(item.name || cleanEmail).trim(),
+    });
+  }
+
+  if (cleanPairs.length === 0) {
+    throw new Error('กรุณาติ๊กเลือกผู้รับอีเมลอย่างน้อย 1 ท่าน');
+  }
+
+  const nowIso = new Date().toISOString();
+  const stage: EmailTemplateStage = params.stageMode || 'notify';
+  const allEmails = cleanPairs.map((p) => p.email);
+  const allNamesSummary = cleanPairs.map((p) => p.name).join(', ');
+
+  const draft = buildFormalEmailOutput({
+    requestId: params.req.id,
+    docNumber: params.req.docNumber,
+    formType: params.req.formType,
+    requesterName: params.req.requesterName,
+    requesterEmployeeCode: params.req.requesterEmployeeCode,
+    requesterDepartment: params.req.requesterDepartment,
+    deliveryMethod: params.req.deliveryMethod,
+    formData: params.req.formData,
+    stage,
+    currentStatus: params.req.status,
+    recipientName:
+      cleanPairs.length === 1
+        ? cleanPairs[0].name
+        : 'ผู้เกี่ยวข้องทุกท่าน / Related Recipients',
+    recipientEmail: allEmails.join(','),
+    actorName: params.sender?.name,
+    customNote: params.customNote?.trim() || undefined,
+    relatedRecipientsText:
+      allNamesSummary.length > 250
+        ? `${cleanPairs.slice(0, 4).map((p) => p.name).join(', ')} (+${cleanPairs.length - 4})`
+        : allNamesSummary,
+    createdAt: nowIso,
+  });
+
+  const replyToEmail =
+    params.sender?.email && !params.sender.email.endsWith('@suminoaapico.local')
+      ? params.sender.email
+      : params.req.requesterEmail &&
+        !params.req.requesterEmail.endsWith('@suminoaapico.local')
+      ? params.req.requesterEmail
+      : undefined;
+
+  const serverRes = await dispatchEmailToServerEndpoint({
+    to: allEmails,
+    replyTo: replyToEmail,
+    subject: draft.subject,
+    text: draft.body,
+    html: draft.htmlBody,
+  });
+
+  const chunks = chunkRecipientPairs(cleanPairs, 190);
+  let loggedCount = 0;
+  for (const chunk of chunks) {
+    const notifId = createId('notif');
+    const recordData = {
+      requestId: clampString(params.req.id, 128),
+      docNumber: clampString(params.req.docNumber, 40),
+      requesterUid: clampString(params.req.requesterUid, 128),
+      requesterDepartment: clampString(params.req.requesterDepartment, 120),
+      recipientEmail: clampString(chunk.emailsText, 200),
+      recipientName: clampString(chunk.namesText, 200),
+      actionUrl: clampString(draft.actionUrl, 300),
+      stage: clampString(stage, 40),
+      subject: clampString(draft.subject, 300),
+      body: clampString(draft.body, 5000),
+      status: (serverRes.sent ? 'sent' : 'pending') as 'sent' | 'pending',
+      sentAt: nowIso,
+    };
+    try {
+      await setDoc(doc(db, 'email_notifications', notifId), recordData);
+      loggedCount += 1;
+    } catch (error) {
+      console.error('Failed to persist custom email notification log:', error);
+    }
+  }
+
+  return {
+    serverSent: serverRes.sent,
+    configured: serverRes.configured,
+    provider: serverRes.provider,
+    deliveryStatus: serverRes.deliveryStatus,
+    errorCode: serverRes.errorCode,
+    message: serverRes.message,
+    acceptedEmails: serverRes.acceptedEmails,
+    loggedCount,
+    mailtoHref: draft.mailtoHref,
+    draft,
+  };
 }
 
 interface LineStaffCandidate {
@@ -2749,9 +3727,8 @@ export async function listLineNotifications(
       })
       .filter(
         (n) =>
-          user.role === 'admin' ||
-          n.requestId === 'test-preview' ||
-          visibleIds.has(n.requestId)
+          isSuperAdminIdentity(user) ||
+          (n.requestId !== 'test-preview' && visibleIds.has(n.requestId))
       );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'line_notifications');
@@ -2768,7 +3745,7 @@ export function buildBellNotificationsForUser(
 
   for (const req of visibleRequests.slice(0, 40)) {
     const formTitle = FORM_TITLE_TH[req.formType] || req.formType;
-    const isOwn = req.requesterUid === user.uid;
+    const isOwn = isOwnRequest(user, req);
     const isItRequest = req.formType === 'F-GA-007';
     const isFingerScanRequest = req.formType === 'F-HR-011';
     const statusLabel =
@@ -2794,60 +3771,30 @@ export function buildBellNotificationsForUser(
         category = 'department';
       }
       message = `${req.docNumber} (${formTitle}) · ${req.requesterName} [${req.requesterDepartment}]`;
-    } else if (level === 'hr') {
-      if (req.status === 'pending_hr') {
-        category = 'action_required';
-        title = isItRequest
-          ? 'รอฝ่ายบุคคล / เจ้าหน้าที่ IT อนุมัติ (F-GA-007)'
-          : 'รอฝ่ายบุคคล/บัญชีตรวจสอบ';
-      } else {
-        category = 'department';
-        title = statusLabel;
-      }
+    } else if (level === 'hr' && req.status === 'pending_hr') {
+      category = 'action_required';
+      title = isItRequest
+        ? 'รอฝ่ายบุคคล / เจ้าหน้าที่ IT อนุมัติ (F-GA-007)'
+        : 'รอฝ่ายบุคคล/บัญชีตรวจสอบ';
       message = `${req.docNumber} (${formTitle}) · ${req.requesterName} [${req.requesterDepartment}]`;
-    } else if (userIsIt && isItRequest) {
-      if (req.status === 'pending_hr') {
-        category = 'action_required';
-        title = 'รอเจ้าหน้าที่ IT (SAT0417) อนุมัติโดยตรง';
-      } else if (isOwn && req.status === 'approved') {
-        category = 'action_required';
-        title = 'อนุมัติแล้ว! รอคุณยืนยันรับเอกสาร';
-      } else {
-        category = isOwn ? 'status_update' : 'department';
-        title = isOwn
-          ? `คำร้อง IT ของคุณ: ${statusLabel}`
-          : `คำร้อง IT: ${statusLabel}`;
-      }
+    } else if (userIsIt && isItRequest && req.status === 'pending_hr') {
+      category = 'action_required';
+      title = 'รอเจ้าหน้าที่ IT (SAT0417) อนุมัติโดยตรง';
       message = `${req.docNumber} (${formTitle}) · ${req.requesterName} [${req.requesterDepartment}]`;
-    } else if (level === 'supervisor') {
+    } else if (level === 'supervisor' && !isOwn) {
       const isSupLed = isSupervisorLedDepartment(req.requesterDepartment);
       const needsMyAction =
         (user.role === 'dept_head' && req.status === 'pending_dept_head') ||
         (user.role === 'manager' &&
           (req.status === 'pending_manager' ||
-            (isSupLed && req.status === 'pending_dept_head'))) ||
-        (isOwn && req.status === 'approved' && !isFingerScanRequest);
+            (isSupLed && req.status === 'pending_dept_head')));
 
       if (needsMyAction) {
         category = 'action_required';
-        title = isOwn
-          ? 'เอกสารของคุณอนุมัติแล้ว รอยืนยันรับ'
-          : 'คำร้องผู้ใต้บังคับบัญชารอคุณอนุมัติ';
+        title = 'คำร้องผู้ใต้บังคับบัญชารอคุณอนุมัติ';
       } else {
-        category = isOwn ? 'status_update' : 'department';
-        title = isOwn ? `คำร้องของคุณ: ${statusLabel}` : `ในแผนก: ${statusLabel}`;
-      }
-      message = `${req.docNumber} (${formTitle}) · ${req.requesterName}`;
-    } else if (level === 'staff') {
-      if (isOwn && req.status === 'approved' && !isFingerScanRequest) {
-        category = 'action_required';
-        title = 'อนุมัติแล้ว! กรุณายืนยันรับเอกสาร';
-      } else if (isOwn) {
         category = 'status_update';
-        title = `คำร้องของคุณ: ${statusLabel}`;
-      } else {
-        category = 'department';
-        title = `คำร้องแผนกเดียวกัน: ${statusLabel}`;
+        title = statusLabel;
       }
       message = `${req.docNumber} (${formTitle}) · ${req.requesterName}`;
     } else {
@@ -2860,7 +3807,7 @@ export function buildBellNotificationsForUser(
         message = `${req.docNumber} (${formTitle}) · เหตุผล: ${req.rejectedReason || '-'}`;
       } else {
         category = 'status_update';
-        title = statusLabel;
+        title = `คำร้องของคุณ: ${statusLabel}`;
       }
     }
 

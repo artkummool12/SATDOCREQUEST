@@ -1,10 +1,15 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import {
   type DeliveryMethod,
   type DocumentRequest,
   type FormCode,
 } from '../../types/document';
+import {
+  containsThaiChars,
+  extractEnglishName,
+  stripThaiChars,
+} from '../../lib/name-utils';
 
 interface OfficialFormRendererProps {
   formType: FormCode;
@@ -13,6 +18,7 @@ interface OfficialFormRendererProps {
   mode: 'edit' | 'view';
   requestMeta?: DocumentRequest;
   deliveryMethod?: DeliveryMethod;
+  previewSignatureUrl?: string | null;
 }
 
 const COMPANY_LOGO = '/assets/aistudio/LOGO_34f0bd18.png';
@@ -23,18 +29,59 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
   onChange,
   mode,
   requestMeta,
+  previewSignatureUrl,
 }) => {
   const isReadOnly = mode === 'view';
+  const [thaiWarningKey, setThaiWarningKey] = useState<string | null>(null);
 
   const updateField = (key: string, value: any) => {
     if (isReadOnly || !onChange) return;
     onChange({ ...data, [key]: value });
   };
 
+  const handleNameFieldChange = (key: string, rawVal: string) => {
+    if (containsThaiChars(rawVal)) {
+      const extracted = extractEnglishName(rawVal);
+      const cleaned = extracted || stripThaiChars(rawVal);
+      setThaiWarningKey(key);
+      updateField(key, cleaned);
+    } else {
+      if (thaiWarningKey === key) setThaiWarningKey(null);
+      updateField(key, rawVal);
+    }
+  };
+
+  const effectiveRequesterSignatureUrl =
+    requestMeta?.requesterSignatureUrl || previewSignatureUrl || null;
+
+  const rawRequesterDisplayName =
+    formType === 'F-HR-029'
+      ? `${data.firstName || ''} ${data.lastName || ''}`.trim() ||
+        data.fullName ||
+        requestMeta?.requesterName ||
+        ''
+      : data.fullName || requestMeta?.requesterName || '';
+  const displayRequesterName =
+    extractEnglishName(rawRequesterDisplayName) || rawRequesterDisplayName;
+
+  const getTodayLocalIso = () => {
+    const now = new Date();
+    const y = String(now.getFullYear());
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+
   const formatDateTh = (iso?: string | null) => {
     if (!iso) return '';
     try {
-      return new Date(iso).toLocaleDateString('th-TH', {
+      const trimmed = String(iso).trim();
+      const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+      if (dateOnlyMatch) {
+        const yearBe = Number(dateOnlyMatch[1]) + 543;
+        return `${dateOnlyMatch[3]}/${dateOnlyMatch[2]}/${yearBe}`;
+      }
+      return new Date(trimmed).toLocaleDateString('th-TH', {
         day: '2-digit',
         month: '2-digit',
         year: 'numeric',
@@ -44,15 +91,23 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
     }
   };
 
+  const requesterDisplayDate =
+    requestMeta?.createdAt || data.requestDate || getTodayLocalIso();
+
   // Inline dotted input / span matching real Thai corporate paper forms
   const renderLineInput = (
     key: string,
     placeholder = '',
     widthClass = 'w-40',
     type: 'text' | 'date' | 'number' = 'text',
-    alignClass = ''
+    alignClass = '',
+    englishOnly = false
   ) => {
-    const val = data[key] ?? '';
+    const rawVal = data[key] ?? '';
+    const val =
+      englishOnly && isReadOnly
+        ? extractEnglishName(String(rawVal)) || rawVal
+        : rawVal;
     if (isReadOnly) {
       return (
         <span
@@ -65,24 +120,42 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
       );
     }
     return (
-      <input
-        type={type}
-        value={val}
-        onChange={(e) => updateField(key, e.target.value)}
-        placeholder={placeholder}
-        className={`border-0 border-b border-dotted border-slate-600 bg-blue-50/20 px-1.5 py-0.5 text-xs sm:text-sm text-blue-950 font-medium focus:outline-none focus:border-blue-800 focus:bg-blue-50/50 ${widthClass} ${alignClass} ${
-          type === 'number' || type === 'date' ? 'tabular-nums' : ''
-        }`}
-      />
+      <span className={`inline-flex flex-col ${widthClass}`}>
+        <input
+          type={type}
+          value={val}
+          onChange={(e) =>
+            englishOnly
+              ? handleNameFieldChange(key, e.target.value)
+              : updateField(key, e.target.value)
+          }
+          placeholder={placeholder}
+          className={`w-full border-0 border-b border-dotted ${
+            thaiWarningKey === key ? 'border-red-600 bg-red-50/40' : 'border-slate-600 bg-blue-50/20'
+          } px-1.5 py-0.5 text-xs sm:text-sm text-blue-950 font-medium focus:outline-none focus:border-blue-800 focus:bg-blue-50/50 ${alignClass} ${
+            type === 'number' || type === 'date' ? 'tabular-nums' : ''
+          }`}
+        />
+        {englishOnly && thaiWarningKey === key && (
+          <span className="text-[10px] text-red-600 font-medium leading-tight mt-0.5 no-print">
+            ใส่ชื่อ-สกุลเป็นภาษาอังกฤษเท่านั้น (English Only)
+          </span>
+        )}
+      </span>
     );
   };
 
   const renderCellInput = (
     key: string,
     placeholder = '',
-    type: 'text' | 'date' | 'number' = 'text'
+    type: 'text' | 'date' | 'number' = 'text',
+    englishOnly = false
   ) => {
-    const val = data[key] ?? '';
+    const rawVal = data[key] ?? '';
+    const val =
+      englishOnly && isReadOnly
+        ? extractEnglishName(String(rawVal)) || rawVal
+        : rawVal;
     if (isReadOnly) {
       return (
         <span className="block text-xs sm:text-sm text-blue-950 font-medium break-words">
@@ -91,13 +164,26 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
       );
     }
     return (
-      <input
-        type={type}
-        value={val}
-        onChange={(e) => updateField(key, e.target.value)}
-        placeholder={placeholder}
-        className="w-full min-w-0 border border-slate-200 bg-blue-50/20 rounded px-2 py-1 text-xs sm:text-sm text-blue-950 font-medium focus:outline-none focus:border-blue-800"
-      />
+      <div className="w-full min-w-0">
+        <input
+          type={type}
+          value={val}
+          onChange={(e) =>
+            englishOnly
+              ? handleNameFieldChange(key, e.target.value)
+              : updateField(key, e.target.value)
+          }
+          placeholder={placeholder}
+          className={`w-full min-w-0 border ${
+            thaiWarningKey === key ? 'border-red-500 bg-red-50/40' : 'border-slate-200 bg-blue-50/20'
+          } rounded px-2 py-1 text-xs sm:text-sm text-blue-950 font-medium focus:outline-none focus:border-blue-800`}
+        />
+        {englishOnly && thaiWarningKey === key && (
+          <div className="text-[10px] text-red-600 font-medium mt-0.5 no-print">
+            ใส่ชื่อ-สกุลเป็นภาษาอังกฤษเท่านั้น (English Only)
+          </div>
+        )}
+      </div>
     );
   };
 
@@ -185,7 +271,9 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 border-b border-slate-900 text-xs sm:text-sm">
             <div className="min-w-0 p-2.5 border-b sm:border-r print:border-r border-slate-900 flex items-center gap-2">
               <span className="w-28 shrink-0">ชื่อ Name</span>
-              <div className="flex-1 min-w-0">{renderCellInput('fullName', 'ชื่อ-นามสกุล')}</div>
+              <div className="flex-1 min-w-0">
+                {renderCellInput('fullName', 'English Name Only (e.g. Mr. Kitthana Khoommoll)', 'text', true)}
+              </div>
             </div>
             <div className="min-w-0 p-2.5 border-b border-slate-900 flex items-center gap-2">
               <span className="w-36 shrink-0">รหัสพนักงาน Emp.No.</span>
@@ -306,9 +394,9 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
             </div>
             <div className="min-w-0 sm:col-start-1 sm:row-start-2 print:col-start-1 print:row-start-2 py-3 px-2 min-h-[56px] flex items-center justify-center border-b sm:border-r print:border-r border-slate-900">
               {renderSigImg(
-                requestMeta?.requesterSignatureUrl,
-                requestMeta?.requesterName || data.fullName,
-                requestMeta?.createdAt
+                effectiveRequesterSignatureUrl,
+                displayRequesterName,
+                requesterDisplayDate
               )}
             </div>
             <div className="min-w-0 sm:col-start-1 sm:row-start-3 print:col-start-1 print:row-start-3 py-1.5 px-2 font-medium border-b sm:border-b-0 sm:border-r print:border-b-0 print:border-r border-slate-900 flex items-center justify-center">
@@ -387,7 +475,9 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 border-b border-slate-900 text-xs sm:text-sm">
             <div className="min-w-0 p-2 border-b sm:border-r print:border-r border-slate-900 flex items-center gap-2">
               <span className="w-28 shrink-0">ชื่อ Name</span>
-              <div className="flex-1 min-w-0">{renderCellInput('fullName')}</div>
+              <div className="flex-1 min-w-0">
+                {renderCellInput('fullName', 'English Name Only', 'text', true)}
+              </div>
             </div>
             <div className="min-w-0 p-2 border-b border-slate-900 flex items-center gap-2">
               <span className="w-36 shrink-0">รหัสพนักงาน Emp.No.</span>
@@ -487,9 +577,9 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
             </div>
             <div className="min-w-0 sm:col-start-1 sm:row-start-2 print:col-start-1 print:row-start-2 py-3 px-2 min-h-[52px] flex items-center justify-center border-b sm:border-r print:border-r border-slate-900">
               {renderSigImg(
-                requestMeta?.requesterSignatureUrl,
-                requestMeta?.requesterName || data.fullName,
-                requestMeta?.createdAt
+                effectiveRequesterSignatureUrl,
+                displayRequesterName,
+                requesterDisplayDate
               )}
             </div>
             <div className="min-w-0 sm:col-start-1 sm:row-start-3 print:col-start-1 print:row-start-3 py-1.5 px-2 font-medium border-b sm:border-b-0 sm:border-r print:border-b-0 print:border-r border-slate-900 flex items-center justify-center">
@@ -618,11 +708,14 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
               <span>ข้าพเจ้า (นาย/นาง/นางสาว)</span>
               {renderLineInput(
                 data.firstName !== undefined ? 'firstName' : 'fullName',
-                'ชื่อ',
-                'w-56'
+                'First Name (English Only)',
+                'w-56',
+                'text',
+                '',
+                true
               )}
               <span>นามสกุล</span>
-              {renderLineInput('lastName', 'นามสกุล', 'w-52')}
+              {renderLineInput('lastName', 'Surname (English Only)', 'w-52', 'text', '', true)}
             </div>
             <div className="text-xs text-slate-600 flex gap-48">
               <span>Name (Mr./Miss/Mrs.)</span>
@@ -700,14 +793,14 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
         <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm pt-2">
           <span>ผู้ขอ Request by</span>
           <span className="inline-block border-b border-dotted border-slate-700 px-3 min-w-[180px] text-center">
-            {requestMeta?.requesterSignatureUrl ? (
+            {effectiveRequesterSignatureUrl ? (
               <img
-                src={requestMeta.requesterSignatureUrl}
+                src={effectiveRequesterSignatureUrl}
                 alt="ลายเซ็นผู้ขอ"
                 className="h-8 mx-auto object-contain"
               />
             ) : (
-              data.fullName || '\u00A0'
+              displayRequesterName || '\u00A0'
             )}
           </span>
           <span>วันที่ Date</span>
@@ -839,7 +932,7 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
       updateField('trips', [
         ...trips,
         {
-          date: new Date().toISOString().split('T')[0],
+          date: getTodayLocalIso(),
           subject: '',
           distance: '0',
           rate: '6',
@@ -887,7 +980,9 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 border-b border-slate-900 text-xs sm:text-sm">
             <div className="min-w-0 p-2 border-b sm:border-r print:border-r border-slate-900 flex items-center gap-2">
               <span className="w-28 shrink-0">ชื่อ Name</span>
-              <div className="flex-1 min-w-0">{renderCellInput('fullName')}</div>
+              <div className="flex-1 min-w-0">
+                {renderCellInput('fullName', 'English Name Only', 'text', true)}
+              </div>
             </div>
             <div className="min-w-0 p-2 border-b border-slate-900 flex items-center gap-2">
               <span className="w-32 shrink-0">รหัส Emp.No.</span>
@@ -1100,9 +1195,9 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
               </div>
               <div className="min-h-[52px] border-b border-slate-900 flex items-center justify-center p-2">
                 {renderSigImg(
-                  requestMeta?.requesterSignatureUrl,
-                  requestMeta?.requesterName || data.fullName,
-                  requestMeta?.createdAt
+                  effectiveRequesterSignatureUrl,
+                  displayRequesterName,
+                  requesterDisplayDate
                 )}
               </div>
               <div className="py-1.5 font-medium">พนักงาน Employee</div>
@@ -1166,7 +1261,7 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-3">
               <div className="min-w-0 flex items-center gap-2">
                 <span className="shrink-0">ชื่อผู้ขอใช้ (Name)</span>
-                {renderLineInput('fullName', '', 'flex-1 min-w-0')}
+                {renderLineInput('fullName', 'English Name Only', 'flex-1 min-w-0', 'text', '', true)}
               </div>
               <div className="min-w-0 flex items-center gap-2">
                 <span className="shrink-0">ตำแหน่ง (Position)</span>
@@ -1205,8 +1300,8 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
               <div className="text-center font-medium">ขอโดย (Requested by)</div>
               <div className="min-h-[44px] flex items-center justify-center">
                 {renderSigImg(
-                  requestMeta?.requesterSignatureUrl,
-                  requestMeta?.requesterName || data.fullName,
+                  effectiveRequesterSignatureUrl,
+                  displayRequesterName,
                   null
                 )}
               </div>
@@ -1300,7 +1395,7 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-4">
             <div className="min-w-0 flex items-center gap-2">
               <span className="shrink-0">ข้าพเจ้าชื่อ-สกุล</span>
-              {renderLineInput('fullName', 'ระบุชื่อ-นามสกุล', 'flex-1 min-w-0')}
+              {renderLineInput('fullName', 'English Name Only', 'flex-1 min-w-0', 'text', '', true)}
             </div>
             <div className="min-w-0 flex items-center gap-2">
               <span className="shrink-0">รหัสพนักงาน</span>
@@ -1354,9 +1449,9 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
             <div className="flex items-center justify-center gap-2">
               <span>ลงชื่อพนักงาน</span>
               <span className="border-b border-dotted border-slate-700 min-w-[160px] min-h-[36px] flex items-center justify-center">
-                {requestMeta?.requesterSignatureUrl ? (
+                {effectiveRequesterSignatureUrl ? (
                   <img
-                    src={requestMeta.requesterSignatureUrl}
+                    src={effectiveRequesterSignatureUrl}
                     alt="ลายเซ็นพนักงาน"
                     className="h-9 object-contain"
                   />
@@ -1365,9 +1460,9 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
                 )}
               </span>
             </div>
-            <div>( {requestMeta?.requesterName || data.fullName || '....................................'} )</div>
+            <div>( {displayRequesterName || '....................................'} )</div>
             <div className="tabular-nums">
-              วันที่ {formatDateTh(requestMeta?.createdAt) || '.........../.........../...........'}
+              วันที่ {formatDateTh(requesterDisplayDate)}
             </div>
           </div>
 
@@ -1471,7 +1566,7 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs sm:text-sm">
           <div className="flex items-center gap-1.5">
             <span>ชื่อ-สกุล</span>
-            {renderLineInput('fullName', '', 'w-44')}
+            {renderLineInput('fullName', 'English Name Only', 'w-44', 'text', '', true)}
           </div>
           <div className="flex items-center gap-1.5">
             <span>ตำแหน่ง</span>
@@ -1646,12 +1741,12 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
           <div className="min-w-0 p-2.5 border-b sm:border-b-0 sm:border-r print:border-b-0 print:border-r border-slate-900 text-center flex flex-col justify-between">
             <div className="font-medium">ผู้ร้องขอ</div>
             {renderSigImg(
-              requestMeta?.requesterSignatureUrl,
-              requestMeta?.requesterName || data.fullName,
+              effectiveRequesterSignatureUrl,
+              displayRequesterName,
               null
             )}
             <div className="tabular-nums">
-              วันที่ {formatDateTh(requestMeta?.createdAt) || '...../...../.....'}
+              วันที่ {formatDateTh(requesterDisplayDate)}
             </div>
           </div>
           <div className="min-w-0 p-2.5 border-b sm:border-b-0 sm:border-r print:border-b-0 print:border-r border-slate-900 text-center flex flex-col justify-between">
@@ -1808,7 +1903,7 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-12 print:grid-cols-12 gap-3 text-xs sm:text-sm">
         <div className="sm:col-span-7 print:col-span-7 min-w-0 flex items-center gap-2">
           <span className="shrink-0">จ่ายให้/Pay</span>
-          {renderLineInput('payTo', 'ชื่อผู้รับเงิน / ซัพพลายเออร์', 'flex-1 min-w-0')}
+          {renderLineInput('payTo', 'English Name / Payee', 'flex-1 min-w-0', 'text', '', true)}
         </div>
         <div className="sm:col-span-5 print:col-span-5 min-w-0 flex items-center gap-2">
           <span className="shrink-0">เลขที่ /No.</span>
@@ -2071,8 +2166,10 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
             <div className="flex-1 flex items-center justify-center">
               {renderSigImg(
                 requestMeta?.receiptSignatureUrl ||
-                  requestMeta?.requesterSignatureUrl,
-                requestMeta?.requesterName || data.payTo,
+                  effectiveRequesterSignatureUrl,
+                extractEnglishName(String(data.payTo || requestMeta?.requesterName || '')) ||
+                  data.payTo ||
+                  displayRequesterName,
                 null
               )}
             </div>
@@ -2130,8 +2227,10 @@ export const OfficialFormRenderer: React.FC<OfficialFormRendererProps> = ({
             <div className="flex-1 flex items-center justify-center">
               {renderSigImg(
                 requestMeta?.receiptSignatureUrl ||
-                  requestMeta?.requesterSignatureUrl,
-                requestMeta?.requesterName || data.payTo,
+                  effectiveRequesterSignatureUrl,
+                extractEnglishName(String(data.payTo || requestMeta?.requesterName || '')) ||
+                  data.payTo ||
+                  displayRequesterName,
                 null
               )}
             </div>

@@ -733,7 +733,8 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                   | 'pending_hr'
                   | 'pending_manager'
                   | 'approved'
-                  | 'rejected') || 'pending_dept_head',
+                  | 'rejected'
+                  | 'notify') || 'pending_dept_head',
               recipientName: n.recipientName || '',
               recipientEmail: n.recipientEmail || '',
               createdAt: n.sentAt,

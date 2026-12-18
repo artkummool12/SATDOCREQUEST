@@ -21,6 +21,7 @@ import {
   ensureInitialEmployeesSeeded,
   findByLineUserId,
   findEmployeeByCode,
+  findEmployeesByEmail,
   getOrCreateFirebaseUser,
   getUserProfile,
   linkLineAccountToEmployee,
@@ -72,6 +73,10 @@ interface AuthContextValue {
   loading: boolean;
   authError: string | null;
   loginWithEmployeeCode: (employeeCode: string) => Promise<void>;
+  loginWithCorporateEmail: (
+    email: string,
+    preferredEmpNo?: string
+  ) => Promise<void>;
   loginWithLineAndEmployeeCode: (
     employeeCodePassword: string,
     lineProfile: LineProfilePayload
@@ -187,6 +192,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       throw err;
     }
   }, []);
+
+  const loginWithCorporateEmail = useCallback(
+    async (emailInput: string, preferredEmpNo?: string) => {
+      setAuthError(null);
+      const cleanEmail = emailInput.trim().toLowerCase();
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        const msg = 'กรุณากรอกอีเมลองค์กรให้ถูกต้อง';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+
+      try {
+        const matches = await findEmployeesByEmail(cleanEmail);
+        if (matches.length === 0) {
+          throw new Error(
+            'ไม่พบอีเมลองค์กรนี้ในฐานข้อมูลพนักงาน กรุณาตรวจสอบอีเมลหรือเข้าสู่ระบบด้วยรหัสพนักงาน'
+          );
+        }
+        const preferred = preferredEmpNo
+          ? matches.find(
+              (m) => m.empNo.toUpperCase() === preferredEmpNo.trim().toUpperCase()
+            )
+          : undefined;
+        const selected = preferred || matches[0];
+        const user = await loginOrSyncEmployeeUser(selected);
+        activeEmpUidRef.current = user.uid;
+        writeStoredEmpUid(user.uid);
+        setDbUser(user);
+        setAuthError(null);
+      } catch (err: any) {
+        const message =
+          err?.message || 'ไม่สามารถเข้าสู่ระบบด้วยอีเมลองค์กรได้';
+        setAuthError(message);
+        throw err;
+      }
+    },
+    []
+  );
 
   const loginWithLineAndEmployeeCode = useCallback(
     async (
@@ -342,6 +385,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         loading,
         authError,
         loginWithEmployeeCode,
+        loginWithCorporateEmail,
         loginWithLineAndEmployeeCode,
         linkLineToCurrentUser,
         unlinkLineFromCurrentUser,

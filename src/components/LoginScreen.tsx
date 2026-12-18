@@ -17,11 +17,13 @@ import {
   Copy,
   Check,
   ExternalLink,
+  Mail,
 } from 'lucide-react';
 import { FORM_CATALOG, ROLE_LABELS, type UserRole } from '../types/document';
 import {
   findByLineUserId,
   findEmployeeByCode,
+  findEmployeesByEmail,
   type LineProfilePayload,
 } from '../lib/firestore-db';
 import {
@@ -39,11 +41,16 @@ interface LookupEmployee {
   department: string;
   division: string;
   position: string;
+  email?: string | null;
   role: UserRole;
 }
 
 interface LoginScreenProps {
   onLoginEmployeeCode: (employeeCode: string) => Promise<void>;
+  onLoginCorporateEmail: (
+    email: string,
+    preferredEmpNo?: string
+  ) => Promise<void>;
   onLoginWithLine: (
     employeeCodePassword: string,
     lineProfile: LineProfilePayload
@@ -53,15 +60,43 @@ interface LoginScreenProps {
   error: string | null;
 }
 
+function toLookupEmployee(emp: {
+  empNo: string;
+  nameTh: string;
+  department: string;
+  division: string;
+  position: string;
+  role: string;
+  email?: string | null;
+}): LookupEmployee {
+  const deptLabel = emp.division
+    ? `${emp.department} (${emp.division})`
+    : emp.department;
+  return {
+    empNo: emp.empNo,
+    nameTh: emp.nameTh,
+    department: emp.department,
+    division: emp.division,
+    position: emp.position,
+    email: emp.email ?? null,
+    role: resolveRoleFromPosition(emp.position, emp.role, deptLabel, {
+      empNo: emp.empNo,
+      email: emp.email,
+    }),
+  };
+}
+
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   onLoginEmployeeCode,
+  onLoginCorporateEmail,
   onLoginWithLine,
   onLoginGoogle,
   onLoginMicrosoft,
   error,
 }) => {
-  const [employeeCode, setEmployeeCode] = useState('');
-  const [lookupResult, setLookupResult] = useState<LookupEmployee | null>(null);
+  const [loginInput, setLoginInput] = useState('');
+  const [lookupMatches, setLookupMatches] = useState<LookupEmployee[]>([]);
+  const [selectedEmpNo, setSelectedEmpNo] = useState<string>('');
   const [lookupChecked, setLookupChecked] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -89,9 +124,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   useEffect(() => {
-    const code = employeeCode.trim();
-    if (!code) {
-      setLookupResult(null);
+    const trimmed = loginInput.trim();
+    if (!trimmed) {
+      setLookupMatches([]);
+      setSelectedEmpNo('');
       setLookupChecked(false);
       return;
     }
@@ -100,31 +136,31 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setLookingUp(true);
     const timer = window.setTimeout(async () => {
       try {
-        const emp = await findEmployeeByCode(code);
-        if (!cancelled) {
-          if (emp) {
-            const deptLabel = emp.division
-              ? `${emp.department} (${emp.division})`
-              : emp.department;
-            setLookupResult({
-              empNo: emp.empNo,
-              nameTh: emp.nameTh,
-              department: emp.department,
-              division: emp.division,
-              position: emp.position,
-              role: resolveRoleFromPosition(emp.position, emp.role, deptLabel, {
-                empNo: emp.empNo,
-                email: emp.email,
-              }),
-            });
-          } else {
-            setLookupResult(null);
+        if (trimmed.includes('@')) {
+          const list = await findEmployeesByEmail(trimmed);
+          if (!cancelled) {
+            const mapped = list.map(toLookupEmployee);
+            setLookupMatches(mapped);
+            setSelectedEmpNo((prev) =>
+              mapped.some((m) => m.empNo === prev)
+                ? prev
+                : mapped[0]?.empNo || ''
+            );
+            setLookupChecked(true);
           }
-          setLookupChecked(true);
+        } else {
+          const emp = await findEmployeeByCode(trimmed.toUpperCase());
+          if (!cancelled) {
+            const mapped = emp ? [toLookupEmployee(emp)] : [];
+            setLookupMatches(mapped);
+            setSelectedEmpNo(mapped[0]?.empNo || '');
+            setLookupChecked(true);
+          }
         }
       } catch {
         if (!cancelled) {
-          setLookupResult(null);
+          setLookupMatches([]);
+          setSelectedEmpNo('');
           setLookupChecked(false);
         }
       } finally {
@@ -136,7 +172,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [employeeCode]);
+  }, [loginInput]);
 
   useEffect(() => {
     fetchLineLoginAuthUrl()
@@ -161,25 +197,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         try {
           const found = await findByLineUserId(profile.lineUserId);
           if (found.employee) {
-            const deptLabel = found.employee.division
-              ? `${found.employee.department} (${found.employee.division})`
-              : found.employee.department;
-            setLineLinkedEmployee({
-              empNo: found.employee.empNo,
-              nameTh: found.employee.nameTh,
-              department: found.employee.department,
-              division: found.employee.division,
-              position: found.employee.position,
-              role: resolveRoleFromPosition(
-                found.employee.position,
-                found.employee.role,
-                deptLabel,
-                {
-                  empNo: found.employee.empNo,
-                  email: found.employee.email,
-                }
-              ),
-            });
+            setLineLinkedEmployee(toLookupEmployee(found.employee));
           } else {
             setLineLinkedEmployee(null);
           }
@@ -255,18 +273,29 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
   };
 
-  const handleEmpSubmit = async (e: React.FormEvent) => {
+  const handlePrimarySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!employeeCode.trim()) return;
+    const trimmed = loginInput.trim();
+    if (!trimmed) return;
     setSubmitting(true);
     try {
-      await onLoginEmployeeCode(employeeCode.trim());
+      if (trimmed.includes('@')) {
+        await onLoginCorporateEmail(trimmed, selectedEmpNo || undefined);
+      } else {
+        await onLoginEmployeeCode(trimmed.toUpperCase());
+      }
     } catch {
       // error displayed via prop
     } finally {
       setSubmitting(false);
     }
   };
+
+  const activeLookup =
+    lookupMatches.find((m) => m.empNo === selectedEmpNo) ||
+    lookupMatches[0] ||
+    null;
+  const isEmailInput = loginInput.trim().includes('@');
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-between">
@@ -288,8 +317,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </div>
           </div>
           <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap shrink-0">
-            <IdCard className="w-4 h-4 text-blue-900" />
-            <span>เข้าสู่ระบบได้ทันทีด้วยรหัสพนักงาน</span>
+            <Mail className="w-4 h-4 text-blue-900" />
+            <span>เข้าสู่ระบบได้ด้วยอีเมลองค์กร หรือรหัสพนักงาน</span>
           </div>
         </div>
       </header>
@@ -304,7 +333,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               ยื่นคำร้องและอนุมัติเอกสารองค์กร ครบวงจรในระบบเดียว
             </h1>
             <p className="text-base text-slate-600 leading-relaxed max-w-2xl">
-              รองรับแบบฟอร์มมาตรฐานองค์กร 8 ประเภท พร้อมการดึงข้อมูลพนักงานและตำแหน่งงานอัตโนมัติ การแบ่งสิทธิ์การมองเห็นตามระดับงาน และการแจ้งเตือนทุกขั้นตอน
+              รองรับแบบฟอร์มมาตรฐานองค์กร 8 ประเภท พร้อมการดึงข้อมูลพนักงาน อีเมลองค์กร และตำแหน่งงานอัตโนมัติ และการแจ้งเตือนทุกขั้นตอน
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
@@ -329,10 +358,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <div className="border border-slate-200 bg-white rounded-lg p-4 space-y-1.5">
                 <ShieldCheck className="w-5 h-5 text-blue-900" />
                 <div className="text-sm font-semibold text-slate-900">
-                  แบ่งสิทธิ์ตามตำแหน่ง
+                  แจ้งเตือนอีเมล 2 ภาษา &amp; LINE
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  พนักงาน Staff หัวหน้าแผนก ฝ่ายบุคคล และ Admin อัตโนมัติ
+                  ติ๊กเลือกผู้เกี่ยวข้องเพื่อส่งเมลไทย/อังกฤษพร้อมลิงก์เข้าระบบ
                 </p>
               </div>
             </div>
@@ -365,87 +394,130 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </div>
           </div>
 
-          {/* Right Login Box: Employee Code Only (Auto Reference) */}
+          {/* Right Login Box: Corporate Email OR Employee Code */}
           <div className="order-1 lg:order-2 lg:col-span-6">
             <div className="border border-slate-200 bg-white rounded-lg p-5 sm:p-8 space-y-5 max-w-lg mx-auto shadow-xs">
               <div>
                 <h2 className="text-lg font-bold text-slate-900">
-                  เข้าสู่ระบบด้วยรหัสพนักงาน
+                  เข้าสู่ระบบด้วยอีเมลองค์กร หรือ รหัสพนักงาน
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
-                  ไม่ต้องใช้อีเมล เพียงกรอกรหัสพนักงาน ระบบจะอ้างอิงชื่อ แผนก ตำแหน่ง และสิทธิ์ให้อัตโนมัติ
+                  กรอกอีเมลองค์กรของท่าน (เช่น duangrat.t@suminoaapico.com) หรือรหัสพนักงาน ระบบจะอ้างอิงชื่อ แผนก ตำแหน่ง อีเมล และสิทธิ์ให้อัตโนมัติ
                 </p>
               </div>
 
-              <form onSubmit={handleEmpSubmit} className="space-y-4">
+              <form onSubmit={handlePrimarySubmit} className="space-y-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    รหัสพนักงาน (Employee Code)
+                    อีเมลองค์กร หรือ รหัสพนักงาน (Corporate Email / Employee Code)
                   </label>
                   <div className="relative">
-                    <IdCard className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    {isEmailInput ? (
+                      <Mail className="w-4 h-4 text-blue-900 absolute left-3 top-1/2 -translate-y-1/2" />
+                    ) : (
+                      <IdCard className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    )}
                     <input
                       type="text"
                       required
                       autoFocus
-                      value={employeeCode}
-                      onChange={(e) =>
-                        setEmployeeCode(e.target.value.toUpperCase())
-                      }
-                      placeholder="เช่น SAT0009, SAT0011, SAT0015"
-                      className="w-full border border-slate-300 rounded-lg pl-9 pr-3 py-2.5 text-sm font-mono font-semibold uppercase tracking-wide text-slate-900 focus:outline-none focus:border-blue-800"
+                      value={loginInput}
+                      onChange={(e) => setLoginInput(e.target.value)}
+                      placeholder="เช่น duangrat.t@suminoaapico.com หรือ SAT0009"
+                      className="w-full border border-slate-300 rounded-lg pl-9 pr-3 py-2.5 text-sm font-medium text-slate-900 focus:outline-none focus:border-blue-800"
                     />
                   </div>
                 </div>
 
-                {/* Live Auto-Referenced Employee Info */}
                 {lookingUp && (
                   <div className="border border-slate-200 bg-slate-50 rounded-lg p-3 text-xs text-slate-500">
-                    กำลังตรวจสอบข้อมูลรหัสพนักงาน...
+                    กำลังตรวจสอบข้อมูลอีเมล / รหัสพนักงาน...
                   </div>
                 )}
 
-                {!lookingUp && lookupResult && (
-                  <div className="border border-emerald-200 bg-emerald-50/60 rounded-lg p-3.5 space-y-2">
+                {!lookingUp && activeLookup && (
+                  <div className="border border-emerald-200 bg-emerald-50/60 rounded-lg p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
                         <UserCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-                        <span>พบข้อมูลพนักงานในระบบ</span>
+                        <span>
+                          {lookupMatches.length > 1
+                            ? `พบพนักงานที่ใช้อีเมลนี้ ${lookupMatches.length} ท่าน (กรุณาเลือกชื่อของท่าน)`
+                            : 'พบข้อมูลพนักงานในระบบ'}
+                        </span>
                       </span>
                       <span className="font-mono text-xs font-bold text-emerald-800">
-                        {lookupResult.empNo}
+                        {activeLookup.empNo}
                       </span>
                     </div>
+
+                    {lookupMatches.length > 1 && (
+                      <div className="space-y-1.5 pt-1">
+                        {lookupMatches.map((m) => (
+                          <label
+                            key={m.empNo}
+                            className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border text-xs cursor-pointer transition-colors ${
+                              m.empNo === activeLookup.empNo
+                                ? 'bg-white border-emerald-500 text-slate-900 font-semibold'
+                                : 'bg-white/70 border-slate-200 text-slate-700 hover:bg-white'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="radio"
+                                name="sharedEmailEmployee"
+                                checked={m.empNo === activeLookup.empNo}
+                                onChange={() => setSelectedEmpNo(m.empNo)}
+                                className="accent-emerald-700"
+                              />
+                              <span className="truncate">{m.nameTh}</span>
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-500 shrink-0">
+                              {m.empNo} · {m.position}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+
                     <div className="text-sm font-bold text-slate-900">
-                      {lookupResult.nameTh}
+                      {activeLookup.nameTh}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs text-slate-700">
                       <div className="flex items-center gap-1.5">
                         <Briefcase className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span>ตำแหน่ง: {lookupResult.position || '-'}</span>
+                        <span>ตำแหน่ง: {activeLookup.position || '-'}</span>
                       </div>
                       <div className="flex items-center gap-1.5">
                         <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         <span>
                           แผนก:{' '}
-                          {lookupResult.division
-                            ? `${lookupResult.department} (${lookupResult.division})`
-                            : lookupResult.department || '-'}
+                          {activeLookup.division
+                            ? `${activeLookup.department} (${activeLookup.division})`
+                            : activeLookup.department || '-'}
                         </span>
                       </div>
                     </div>
+                    {activeLookup.email && (
+                      <div className="flex items-center gap-1.5 text-xs text-blue-900 font-mono">
+                        <Mail className="w-3.5 h-3.5 shrink-0" />
+                        <span>{activeLookup.email}</span>
+                      </div>
+                    )}
                     <div className="text-[11px] font-semibold text-blue-900 pt-1 border-t border-emerald-200/70">
-                      สิทธิ์ที่ได้รับอัตโนมัติ: {ROLE_LABELS[lookupResult.role]}
+                      สิทธิ์ที่ได้รับอัตโนมัติ: {ROLE_LABELS[activeLookup.role]}
                     </div>
                   </div>
                 )}
 
                 {!lookingUp &&
                   lookupChecked &&
-                  !lookupResult &&
-                  employeeCode.trim().length >= 3 && (
+                  lookupMatches.length === 0 &&
+                  loginInput.trim().length >= 3 && (
                     <div className="border border-amber-200 bg-amber-50 rounded-lg p-3 text-xs text-amber-800">
-                      ไม่พบรหัสพนักงาน <span className="font-mono font-bold">{employeeCode}</span> ในฐานข้อมูลพนักงาน
+                      ไม่พบอีเมลองค์กรหรือรหัสพนักงาน{' '}
+                      <span className="font-mono font-bold">{loginInput.trim()}</span>{' '}
+                      ในฐานข้อมูลพนักงาน
                     </div>
                   )}
 
@@ -457,14 +529,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
                 <button
                   type="submit"
-                  disabled={submitting || !employeeCode.trim()}
+                  disabled={submitting || !loginInput.trim()}
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-blue-900 rounded-lg hover:bg-blue-800 disabled:opacity-60 transition-colors"
                 >
                   <LogIn className="w-4 h-4" />
                   <span>
                     {submitting
                       ? 'กำลังเข้าสู่ระบบ...'
-                      : 'เข้าสู่ระบบด้วยรหัสพนักงาน'}
+                      : isEmailInput
+                      ? 'เข้าสู่ระบบด้วยอีเมลองค์กร'
+                      : 'เข้าสู่ระบบด้วยรหัสพนักงาน / อีเมล'}
                   </span>
                 </button>
               </form>

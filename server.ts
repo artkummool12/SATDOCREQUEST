@@ -9,6 +9,10 @@ import {
   processLineOAuthCallback,
   processLineWebhookEvent,
 } from './lib/line-server.ts';
+import {
+  dispatchEmailViaServer,
+  getEmailStatusSummary,
+} from './lib/email-server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,6 +36,34 @@ app.get('/api/health', (_req, res) => {
 app.get('/api/line/status', async (_req, res) => {
   const summary = await getLineStatusSummary();
   res.json(summary);
+});
+
+app.get('/api/email/status', (_req, res) => {
+  res.json(getEmailStatusSummary());
+});
+
+app.post('/api/email/send', async (req, res) => {
+  try {
+    const result = await dispatchEmailViaServer({
+      to: req.body?.to,
+      cc: req.body?.cc,
+      replyTo: req.body?.replyTo,
+      subject: req.body?.subject,
+      text: req.body?.text,
+      html: req.body?.html,
+    });
+    res.status(result.statusCode).json(result.body);
+  } catch (err: any) {
+    res.status(500).json({
+      ok: false,
+      configured: false,
+      sent: false,
+      provider: 'none',
+      deliveryStatus: 'failed',
+      acceptedEmails: [],
+      message: err?.message || 'เกิดข้อผิดพลาดในการส่งอีเมลผ่านเซิร์ฟเวอร์',
+    });
+  }
 });
 
 app.get('/api/line/auth-url', (req, res) => {

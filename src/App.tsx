@@ -35,6 +35,7 @@ import {
   buildBellNotificationsForUser,
   listRequestsForUser,
   subscribeRequestsForUser,
+  type EmailSubmitDispatchResult,
 } from './lib/firestore-db';
 import {
   canAccessEmployeeDatabaseMenu,
@@ -65,6 +66,7 @@ const MainShell: React.FC = () => {
     loading,
     authError,
     loginWithEmployeeCode,
+    loginWithCorporateEmail,
     loginWithLineAndEmployeeCode,
     loginWithGoogle,
     loginWithMicrosoft,
@@ -77,6 +79,9 @@ const MainShell: React.FC = () => {
     const reqId = new URLSearchParams(window.location.search).get('requestId');
     return reqId && reqId !== 'test-preview' ? reqId : null;
   });
+  const [openInEditMode, setOpenInEditMode] = useState(false);
+  const [pendingEmailDispatch, setPendingEmailDispatch] =
+    useState<EmailSubmitDispatchResult | null>(null);
   const [pendingLineAction, setPendingLineAction] = useState<
     'approve' | 'reject' | null
   >(() => {
@@ -305,6 +310,7 @@ const MainShell: React.FC = () => {
     return (
       <LoginScreen
         onLoginEmployeeCode={loginWithEmployeeCode}
+        onLoginCorporateEmail={loginWithCorporateEmail}
         onLoginWithLine={loginWithLineAndEmployeeCode}
         onLoginGoogle={loginWithGoogle}
         onLoginMicrosoft={loginWithMicrosoft}
@@ -336,6 +342,8 @@ const MainShell: React.FC = () => {
   const handleNavigate = (tab: ActiveTab) => {
     setActiveTab(tab);
     setSelectedRequestId(null);
+    setOpenInEditMode(false);
+    setPendingEmailDispatch(null);
     setMobileMenuOpen(false);
   };
 
@@ -548,9 +556,13 @@ const MainShell: React.FC = () => {
             <RequestDetailModal
               requestId={selectedRequestId}
               initialLineAction={pendingLineAction}
+              initialEditMode={openInEditMode}
+              initialEmailDispatch={pendingEmailDispatch}
               onBack={() => {
                 setSelectedRequestId(null);
                 setPendingLineAction(null);
+                setOpenInEditMode(false);
+                setPendingEmailDispatch(null);
               }}
               onUpdated={loadRequests}
             />
@@ -558,12 +570,23 @@ const MainShell: React.FC = () => {
             <DashboardView
               requests={requests}
               loading={loadingRequests}
-              onSelectRequest={(id) => setSelectedRequestId(id)}
+              onSelectRequest={(id) => {
+                setOpenInEditMode(false);
+                setPendingEmailDispatch(null);
+                setSelectedRequestId(id);
+              }}
+              onEditRequest={(id) => {
+                setOpenInEditMode(true);
+                setPendingEmailDispatch(null);
+                setSelectedRequestId(id);
+              }}
               onCreateNew={() => setActiveTab('new_request')}
+              onDeleted={loadRequests}
             />
           ) : activeTab === 'new_request' ? (
             <NewRequestView
-              onSubmitted={(newId) => {
+              onSubmitted={(newId, emailResult) => {
+                setPendingEmailDispatch(emailResult || null);
                 setSelectedRequestId(newId);
                 setActiveTab('dashboard');
               }}

@@ -15,14 +15,19 @@ import {
   Settings,
   Database,
   AlertCircle,
+  Mail,
+  Send,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
+  dispatchEmailToServerEndpoint,
+  fetchEmailBridgeStatus,
   getAllUsers,
   getLineSettingsFromFirestore,
   listEmployees,
   saveLineSettingsToFirestore,
   updateUserProfile,
+  type EmailBridgeStatus,
 } from '../lib/firestore-db';
 import {
   LINE_OA_ADD_URL,
@@ -90,6 +95,19 @@ export const ProfileSettingsView: React.FC = () => {
   const [notifyGroupOnEvents, setNotifyGroupOnEvents] = useState(true);
   const [savingAdminSettings, setSavingAdminSettings] = useState(false);
   const [adminSettingsNotice, setAdminSettingsNotice] = useState<string | null>(null);
+  const [emailStatus, setEmailStatus] = useState<EmailBridgeStatus | null>(null);
+  const [loadingEmailStatus, setLoadingEmailStatus] = useState(false);
+  const [testEmailTarget, setTestEmailTarget] = useState<string>(() => {
+    const raw = String(dbUser?.email || '').trim();
+    return raw && !raw.endsWith('@suminoaapico.local')
+      ? raw
+      : 'admin.it@suminoaapico.com';
+  });
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [testEmailResult, setTestEmailResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     if (dbUser) {
@@ -99,6 +117,9 @@ export const ProfileSettingsView: React.FC = () => {
       setDepartment(dbUser.department);
       setRole(dbUser.role);
       setSignatureUrl(dbUser.signatureUrl || '');
+      if (dbUser.email && !dbUser.email.endsWith('@suminoaapico.local')) {
+        setTestEmailTarget((prev) => prev || dbUser.email);
+      }
     }
   }, [dbUser]);
 
@@ -113,12 +134,15 @@ export const ProfileSettingsView: React.FC = () => {
 
   const loadAdminLineDiagnostics = async () => {
     setLoadingLineStatus(true);
+    setLoadingEmailStatus(true);
     try {
-      const [status, savedCfg] = await Promise.all([
+      const [status, savedCfg, mailStatus] = await Promise.all([
         fetchLineBridgeStatus(),
         getLineSettingsFromFirestore(),
+        fetchEmailBridgeStatus(),
       ]);
       setLineStatus(status);
+      setEmailStatus(mailStatus);
       setDefaultGroupIdInput(
         savedCfg.defaultGroupId ||
           status.defaultGroupId ||
@@ -129,6 +153,7 @@ export const ProfileSettingsView: React.FC = () => {
       // ignore diagnostics error
     } finally {
       setLoadingLineStatus(false);
+      setLoadingEmailStatus(false);
     }
   };
 
@@ -301,6 +326,40 @@ export const ProfileSettingsView: React.FC = () => {
       setError(err?.message || 'ไม่สามารถบันทึกการตั้งค่า LINE ได้');
     } finally {
       setSavingAdminSettings(false);
+    }
+  };
+
+  const handleTestAdminEmailSend = async () => {
+    const target = testEmailTarget.trim();
+    if (!target || !target.includes('@')) {
+      setTestEmailResult({
+        ok: false,
+        message: 'กรุณากรอกอีเมลปลายทางสำหรับทดสอบให้ถูกต้อง',
+      });
+      return;
+    }
+    setSendingTestEmail(true);
+    setTestEmailResult(null);
+    try {
+      const res = await dispatchEmailToServerEndpoint({
+        to: [target],
+        subject: '[ทดสอบระบบอีเมล] SUMINO AAPICO DocFlow TH Email Diagnostics',
+        text: `นี่คืออีเมลทดสอบจากระบบ SUMINO AAPICO DocFlow TH\nผู้ทดสอบ: ${dbUser?.name || 'Admin'} (${dbUser?.employeeCode || 'SAT0417'})\nเวลา: ${new Date().toLocaleString('th-TH')}\n\nThis is a test email verifying automatic corporate email dispatch.`,
+        html: `<div style="font-family:Arial,sans-serif;padding:20px;background:#f8fafc;"><div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;overflow:hidden;"><div style="background:#0f172a;color:#ffffff;padding:16px 20px;font-weight:700;">SUMINO AAPICO · ทดสอบระบบส่งอีเมลสำเร็จ</div><div style="padding:18px 20px;font-size:14px;color:#1e293b;line-height:1.6;">เซิร์ฟเวอร์อีเมลสามารถเชื่อมต่อและจัดส่งการ์ด Flex อัตโนมัติได้เรียบร้อยแล้ว<br/><strong>ผู้ทดสอบ:</strong> ${dbUser?.name || 'Admin'} (${dbUser?.employeeCode || 'SAT0417'})</div></div></div>`,
+      });
+      setTestEmailResult({
+        ok: res.sent,
+        message: res.sent
+          ? `ส่งอีเมลทดสอบสำเร็จไปยัง ${res.acceptedEmails.join(', ') || target}`
+          : res.message || 'ส่งอีเมลทดสอบไม่สำเร็จ',
+      });
+    } catch (err: any) {
+      setTestEmailResult({
+        ok: false,
+        message: err?.message || 'เกิดข้อผิดพลาดในการทดสอบส่งอีเมล',
+      });
+    } finally {
+      setSendingTestEmail(false);
     }
   };
 
@@ -482,10 +541,12 @@ export const ProfileSettingsView: React.FC = () => {
             value={signatureUrl}
             onChange={setSignatureUrl}
             savedSignature={dbUser?.signatureUrl}
-            label="ลายเซ็นมาตรฐานส่วนตัว (ระบบจดจำไว้ให้ทุกอุปกรณ์ ไม่ต้องอัปโหลดบ่อย)"
-            onSaveProfileSignature={async () => {
-              if (signatureUrl) {
-                await rememberSignature(signatureUrl);
+            label="ลายเซ็นมาตรฐานส่วนตัว (อัปโหลดครั้งเดียว ระบบจดจำและใส่ให้อัตโนมัติทุกคำร้อง)"
+            rememberInProfile={true}
+            onSaveProfileSignature={async (sigOverride?: string) => {
+              const target = sigOverride ?? signatureUrl;
+              if (target) {
+                await rememberSignature(target);
                 setSavedNotice('บันทึกลายเซ็นประจำตัวลง Firestore เรียบร้อยแล้ว');
               }
             }}
@@ -861,6 +922,118 @@ export const ProfileSettingsView: React.FC = () => {
               </button>
             </div>
           </form>
+
+          {/* Email Server Diagnostics & Test Send (Super Admin SAT0417) */}
+          <div className="border-t border-slate-200 pt-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-blue-900" />
+                  <span>ตรวจสอบระบบส่งอีเมลอัตโนมัติ (Corporate Email Server)</span>
+                </h4>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  ตรวจสอบสถานะ SMTP / Resend ของเซิร์ฟเวอร์และทดลองส่งอีเมลจริงได้ทันที
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={loadingEmailStatus}
+                onClick={loadAdminLineDiagnostics}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${loadingEmailStatus ? 'animate-spin' : ''}`}
+                />
+                <span>รีเฟรชสถานะอีเมล</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/50 space-y-1">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase">
+                  ผู้ให้บริการส่งเมลเซิร์ฟเวอร์
+                </div>
+                <div className="text-sm font-bold text-slate-900">
+                  {emailStatus?.provider === 'resend'
+                    ? 'Resend Email API'
+                    : emailStatus?.provider === 'smtp'
+                    ? `SMTP (${emailStatus.smtpHost || 'smtp.gmail.com'}:${emailStatus.smtpPort || 587})`
+                    : 'ยังไม่ได้ตั้งค่า (โหมด Outlook/Mailto)'}
+                </div>
+                <div
+                  className={`text-xs font-semibold ${
+                    emailStatus?.configured
+                      ? 'text-emerald-700'
+                      : 'text-amber-700'
+                  }`}
+                >
+                  {emailStatus?.configured
+                    ? 'ตรวจพบตัวแปรส่งอีเมลบนเซิร์ฟเวอร์แล้ว'
+                    : 'รอตั้งค่า SMTP_HOST / RESEND_API_KEY'}
+                </div>
+              </div>
+
+              <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/50 space-y-1">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase">
+                  อีเมลผู้ส่ง (From Address)
+                </div>
+                <div className="text-xs font-mono font-bold text-slate-900 break-all">
+                  {emailStatus?.fromAddress || '-'}
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  หากใช้ Gmail SMTP ต้องใช้ App Password 16 หลักในตัวแปรลับ SMTP_PASS
+                </div>
+              </div>
+
+              <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/50 space-y-2">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase">
+                  ทดสอบส่งอีเมลจริง
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="email"
+                    value={testEmailTarget}
+                    onChange={(e) => setTestEmailTarget(e.target.value)}
+                    placeholder="admin.it@suminoaapico.com"
+                    className="flex-1 min-w-0 border border-slate-200 bg-white rounded-md px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:border-blue-800"
+                  />
+                  <button
+                    type="button"
+                    disabled={sendingTestEmail}
+                    onClick={handleTestAdminEmailSend}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-blue-900 rounded-md hover:bg-blue-800 disabled:opacity-60 shrink-0"
+                  >
+                    <Send className="w-3 h-3" />
+                    <span>{sendingTestEmail ? 'กำลังส่ง...' : 'ทดสอบส่ง'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {testEmailResult && (
+              <div
+                className={`border rounded-lg px-3.5 py-2.5 text-xs flex items-start gap-2 ${
+                  testEmailResult.ok
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-red-200 bg-red-50 text-red-900'
+                }`}
+              >
+                {testEmailResult.ok ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                )}
+                <div className="space-y-1">
+                  <div className="font-bold">
+                    {testEmailResult.ok
+                      ? 'ผลการทดสอบ: ส่งอีเมลสำเร็จ'
+                      : 'ผลการทดสอบ: เซิร์ฟเวอร์ปฏิเสธการส่งอีเมล'}
+                  </div>
+                  <div>{testEmailResult.message}</div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

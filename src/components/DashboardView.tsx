@@ -11,10 +11,13 @@ import {
   Copy,
   Check,
   ExternalLink,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { deleteDocumentRequestAsAdmin } from '../lib/firestore-db';
 import { LINE_OA_ADD_URL, LINE_OA_ID } from '../lib/line-flex';
-import { getUserAccessLevel, isItOfficerUser } from '../lib/roles';
+import { isOwnRequest, isSuperAdminIdentity } from '../lib/roles';
 import {
   DELIVERY_LABELS,
   FORM_CATALOG,
@@ -29,7 +32,9 @@ interface DashboardViewProps {
   requests: DocumentRequest[];
   loading: boolean;
   onSelectRequest: (id: string) => void;
+  onEditRequest?: (id: string) => void;
   onCreateNew: () => void;
+  onDeleted?: () => void;
 }
 
 type StatusFilter = 'all' | 'pending' | 'approved' | 'completed' | 'rejected';
@@ -38,13 +43,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   requests,
   loading,
   onSelectRequest,
+  onEditRequest,
   onCreateNew,
+  onDeleted,
 }) => {
   const { dbUser } = useAuth();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [formFilter, setFormFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedOa, setCopiedOa] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<DocumentRequest | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const userIsSuperAdmin = isSuperAdminIdentity(dbUser);
 
   const handleCopyOa = async () => {
     try {
@@ -56,41 +68,49 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!dbUser || !deleteTarget || !userIsSuperAdmin) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteDocumentRequestAsAdmin(deleteTarget.id, dbUser);
+      setDeleteTarget(null);
+      onDeleted?.();
+    } catch (err: any) {
+      setDeleteError(err?.message || 'ไม่สามารถลบรายการคำร้องได้');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const dashboardRequests = useMemo(() => {
+    if (!dbUser) return [];
+    if (userIsSuperAdmin) return requests;
+    return requests.filter((req) => isOwnRequest(dbUser, req));
+  }, [requests, dbUser, userIsSuperAdmin]);
+
   const scopeNotice = useMemo(() => {
     if (!dbUser) return '';
-    const level = getUserAccessLevel(dbUser);
-    if (level === 'admin') {
-      return 'สิทธิ์ผู้ดูแลระบบ (Admin): แสดงรายการคำร้องของทุกแผนกในองค์กร';
+    if (userIsSuperAdmin) {
+      return 'สิทธิ์ Super Admin (SAT0417 · นายกิตติ์ธนา คำมูล): แสดง แก้ไข และลบคำร้องได้ทุกรายการในองค์กร';
     }
-    if (level === 'hr') {
-      return 'สิทธิ์ฝ่ายบุคคล (HR): แสดงรายการคำร้องของพนักงานทุกแผนกในองค์กร';
-    }
-    if (isItOfficerUser(dbUser)) {
-      return 'สิทธิ์เจ้าหน้าที่สารสนเทศ (IT Officer SAT0417): แสดงคำร้องของตนเอง และใบร้องขอสารสนเทศ (F-GA-007) ของทุกแผนก';
-    }
-    if (level === 'supervisor') {
-      return `สิทธิ์หัวหน้าแผนก (${dbUser.position || 'Manager'}): แสดงเฉพาะคำร้องของผู้ใต้บังคับบัญชาในแผนก ${dbUser.department}`;
-    }
-    if (level === 'staff') {
-      return `สิทธิ์ระดับ Staff: แสดงเฉพาะรายการคำร้องภายในแผนก ${dbUser.department}`;
-    }
-    return 'สิทธิ์ระดับพนักงาน: แสดงเฉพาะรายการคำร้องที่ตนเองเป็นผู้ยื่นเท่านั้น';
-  }, [dbUser]);
+    return 'สิทธิ์ผู้ใช้งาน: แสดงเฉพาะรายการคำร้องของตนเองที่ยื่นขอเอกสารเท่านั้น';
+  }, [dbUser, userIsSuperAdmin]);
 
   const stats = useMemo(() => {
-    const total = requests.length;
-    const pending = requests.filter((r) =>
+    const total = dashboardRequests.length;
+    const pending = dashboardRequests.filter((r) =>
       ['pending_dept_head', 'pending_hr', 'pending_manager'].includes(r.status)
     ).length;
-    const readyOrDone = requests.filter((r) =>
+    const readyOrDone = dashboardRequests.filter((r) =>
       ['approved', 'completed'].includes(r.status)
     ).length;
-    const rejected = requests.filter((r) => r.status === 'rejected').length;
+    const rejected = dashboardRequests.filter((r) => r.status === 'rejected').length;
     return { total, pending, readyOrDone, rejected };
-  }, [requests]);
+  }, [dashboardRequests]);
 
   const filtered = useMemo(() => {
-    return requests.filter((req) => {
+    return dashboardRequests.filter((req) => {
       if (statusFilter === 'pending') {
         if (
           !['pending_dept_head', 'pending_hr', 'pending_manager'].includes(
@@ -121,7 +141,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }
       return true;
     });
-  }, [requests, statusFilter, formFilter, searchQuery]);
+  }, [dashboardRequests, statusFilter, formFilter, searchQuery]);
 
   const renderStatusLabel = (status: RequestStatus, formType?: string) => {
     const meta = STATUS_LABELS[status];
@@ -338,11 +358,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {filtered.map((req) => {
                 const formMeta = FORM_MAP[req.formType as FormCode];
                 return (
-                  <button
+                  <div
                     key={req.id}
-                    type="button"
                     onClick={() => onSelectRequest(req.id)}
-                    className="w-full text-left py-3.5 px-1 active:bg-slate-50 transition-colors space-y-1.5"
+                    className="w-full text-left py-3.5 px-1 active:bg-slate-50 transition-colors space-y-1.5 cursor-pointer"
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="font-mono font-bold text-blue-900 tabular-nums">
@@ -364,14 +383,54 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <span aria-hidden="true">·</span>
                       <span className="text-slate-500">{req.requesterDepartment}</span>
                     </div>
-                    <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       {renderStatusLabel(req.status, req.formType)}
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-blue-900 shrink-0">
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>เปิดดู</span>
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectRequest(req.id);
+                          }}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-blue-900 px-2 py-1 rounded border border-slate-200 bg-white"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>เปิดดู</span>
+                        </button>
+                        {userIsSuperAdmin && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (onEditRequest) {
+                                  onEditRequest(req.id);
+                                } else {
+                                  onSelectRequest(req.id);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-amber-800 px-2 py-1 rounded border border-amber-200 bg-amber-50"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>แก้ไข</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDeleteError(null);
+                                setDeleteTarget(req);
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 px-2 py-1 rounded border border-red-200 bg-red-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>ลบ</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -433,17 +492,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           })}
                         </td>
                         <td className="py-3 px-3 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSelectRequest(req.id);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-200 rounded hover:bg-white hover:border-slate-300 transition-colors"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>เปิดเอกสาร</span>
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectRequest(req.id);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-200 rounded hover:bg-white hover:border-slate-300 transition-colors"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>เปิดดู</span>
+                            </button>
+                            {userIsSuperAdmin && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (onEditRequest) {
+                                      onEditRequest(req.id);
+                                    } else {
+                                      onSelectRequest(req.id);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-amber-800 border border-amber-200 bg-amber-50 rounded hover:bg-amber-100 transition-colors"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                  <span>แก้ไข</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setDeleteError(null);
+                                    setDeleteTarget(req);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-red-700 border border-red-200 bg-red-50 rounded hover:bg-red-100 transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>ลบ</span>
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -454,6 +546,59 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </>
         )}
       </div>
+
+      {deleteTarget && userIsSuperAdmin && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-xl max-w-md w-full p-5 space-y-4">
+            <div className="space-y-1">
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Trash2 className="w-4 h-4 text-red-600" />
+                <span>ยืนยันการลบรายการเอกสาร (Super Admin)</span>
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                คุณต้องการลบคำร้อง{' '}
+                <span className="font-mono font-bold text-blue-900">
+                  {deleteTarget.docNumber}
+                </span>{' '}
+                ({FORM_MAP[deleteTarget.formType as FormCode]?.titleTh || deleteTarget.formType}) ของ{' '}
+                <span className="font-semibold text-slate-900">
+                  {deleteTarget.requesterName}
+                </span>{' '}
+                ออกจากระบบถาวรหรือไม่? (รวมประวัติอนุมัติและแจ้งเตือนทั้งหมด)
+              </p>
+            </div>
+
+            {deleteError && (
+              <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {deleteError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteError(null);
+                }}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deleting ? 'กำลังลบ...' : 'ยืนยันลบรายการถาวร'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

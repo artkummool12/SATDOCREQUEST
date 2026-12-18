@@ -12,6 +12,7 @@ import {
   canSupervisorActAsDeptHead,
   isHrApproverUser,
   isItOfficerUser,
+  isOwnRequest,
   isSuperAdminIdentity,
 } from '../lib/roles';
 import {
@@ -35,12 +36,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
   const userIsHr = isHrApproverUser(dbUser);
   const userIsIt = isItOfficerUser(dbUser);
   const userIsAdmin = isSuperAdminIdentity(dbUser);
-  const isSupervisor =
-    dbUser &&
-    (['dept_head', 'hr', 'manager', 'admin'].includes(dbUser.role) ||
-      userIsAdmin ||
-      userIsHr ||
-      userIsIt);
+  const isSupervisor = userIsAdmin;
   const [viewScope, setViewScope] = useState<'actionable' | 'all_subordinates'>(
     'actionable'
   );
@@ -82,23 +78,23 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
       }
       if (
         req.status === 'approved' &&
-        req.requesterUid === dbUser.uid &&
+        isOwnRequest(dbUser, req) &&
         req.formType !== 'F-HR-011'
       ) {
         return true;
       }
       return false;
     });
-  }, [requests, dbUser, userIsHr, userIsIt]);
+  }, [requests, dbUser, userIsAdmin, userIsHr, userIsIt]);
 
   const displayedRequests = useMemo(() => {
     const base =
-      viewScope === 'all_subordinates' && isSupervisor
+      viewScope === 'all_subordinates' && userIsAdmin
         ? requests
         : actionableRequests;
     if (deptFilter === 'all') return base;
     return base.filter((r) => r.requesterDepartment === deptFilter);
-  }, [viewScope, isSupervisor, requests, actionableRequests, deptFilter]);
+  }, [viewScope, userIsAdmin, requests, actionableRequests, deptFilter]);
 
   return (
     <div className="space-y-5">
@@ -106,19 +102,17 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-bold text-slate-900">
-              {viewScope === 'all_subordinates' && isSupervisor
-                ? 'รายการคำร้องทั้งหมดในขอบเขตสิทธิ์ของคุณ'
+              {viewScope === 'all_subordinates' && userIsAdmin
+                ? 'รายการคำร้องทั้งหมดในองค์กร (Super Admin)'
                 : 'รายการรอดำเนินการตามสิทธิ์ของคุณ'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               บทบาทปัจจุบัน: {dbUser ? ROLE_LABELS[dbUser.role] : '-'} ·{' '}
-              {userIsHr || userIsAdmin
-                ? 'ฝ่ายบุคคล / ผู้ดูแลระบบสามารถดูคำร้องได้ทุกแผนก'
-                : userIsIt
-                ? 'เจ้าหน้าที่สารสนเทศ (SAT0417) สามารถพิจารณาอนุมัติใบร้องขอสารสนเทศ (F-GA-007) ขั้นสุดท้ายได้โดยตรงทุกแผนก'
-                : dbUser?.role === 'dept_head' || dbUser?.role === 'manager'
-                ? `หัวหน้าแผนกดูรายการคำร้องของผู้ใต้บังคับบัญชาในแผนก ${dbUser.department} เท่านั้น`
-                : 'แสดงเอกสารที่รอคุณลงนามยืนยันรับเอกสาร'}
+              {userIsAdmin
+                ? 'Super Admin (SAT0417) สามารถดู แก้ไข และลบคำร้องได้ทุกแผนก'
+                : userIsHr || userIsIt || dbUser?.role === 'dept_head' || dbUser?.role === 'manager'
+                ? 'แสดงเฉพาะรายการคำร้องที่กำลังรอคุณพิจารณาอนุมัติหรือรอยืนยันรับเอกสารของคุณ'
+                : 'แสดงเฉพาะเอกสารของคุณที่รอลงนามยืนยันรับเอกสาร'}
             </p>
           </div>
           <div className="text-sm font-bold text-blue-900 tabular-nums">
@@ -150,11 +144,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                 }`}
               >
                 <Users className="w-3.5 h-3.5" />
-                <span>
-                  {userIsIt && !userIsHr
-                    ? `คำร้องสารสนเทศทั้งหมด (${requests.length})`
-                    : `คำร้องผู้ใต้บังคับบัญชาทั้งหมด (${requests.length})`}
-                </span>
+                <span>{`คำร้องทั้งหมดในระบบ (${requests.length})`}</span>
               </button>
             </div>
 

@@ -34,6 +34,13 @@
   force = true
 
 [[redirects]]
+  from = "/api/email/*"
+  to = "/.netlify/functions/email-send"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
+

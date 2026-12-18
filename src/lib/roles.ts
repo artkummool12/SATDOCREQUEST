@@ -38,6 +38,23 @@ export function samePrimaryDepartment(
   ) {
     return true;
   }
+  if (
+    (isHrDepartment(deptA) || a === 'administration') &&
+    (isHrDepartment(deptB) || b === 'administration')
+  ) {
+    return true;
+  }
+  if (
+    (a === 'qa/qc' && b === 'qms') ||
+    (b === 'qa/qc' && a === 'qms')
+  ) {
+    return true;
+  }
+  if (
+    (a.startsWith('accounting') && b.startsWith('accounting'))
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -47,7 +64,12 @@ export function samePrimaryDepartment(
  */
 export function isSupervisorLedDepartment(department?: string | null): boolean {
   const primary = extractPrimaryDepartment(department);
-  return primary === 'qa/qc' || primary === 'accounting';
+  return (
+    primary === 'qa/qc' ||
+    primary === 'qms' ||
+    primary === 'accounting' ||
+    primary === 'accounting/finance'
+  );
 }
 
 export function canSupervisorActAsDeptHead(
@@ -80,20 +102,25 @@ export function isSuperAdminIdentity(
   } | null
 ): boolean {
   if (!user) return false;
-  if (user.role === 'admin') return true;
   const code = String(user.employeeCode || user.empNo || '')
     .trim()
     .toUpperCase();
   const uid = String(user.uid || '').trim().toUpperCase();
   const email = String(user.email || '').trim().toLowerCase();
   const pos = String(user.position || '').trim();
-  return (
+  if (
     code === 'SAT0417' ||
     uid === 'EMP:SAT0417' ||
     email === 'admin.it@suminoaapico.com' ||
     email === 'it.sumino.apico@gmail.com' ||
     /administrator/i.test(pos)
-  );
+  ) {
+    return true;
+  }
+  if (/\b(?:plant\s*manager|managing\s*director)\b/i.test(pos)) {
+    return false;
+  }
+  return user.role === 'admin' && (!code || code === 'SAT0417');
 }
 
 /**
@@ -101,7 +128,7 @@ export function isSuperAdminIdentity(
  * - Super admins (SAT0417 / admin.it@suminoaapico.com / it.sumino.apico@gmail.com) -> 'admin'
  * - Position containing "Administrator" -> 'admin'
  * - Position containing "Assistant Manager" / "Assistmanager" / "Asst. Manager" -> 'dept_head'
- * - Explicit admin / manager roles (e.g. Managing Director, Plant Manager, Supervisor) -> preserved
+ * - Managing Director / Plant Manager / Supervisor -> 'manager'
  * - HR / HR/GA officers (excluding Driver) -> 'hr'
  */
 export function resolveRoleFromPosition(
@@ -122,10 +149,16 @@ export function resolveRoleFromPosition(
 
   if (
     /administrator/i.test(pos) ||
-    normalized === 'admin' ||
-    isSuperAdminIdentity(identity)
+    isSuperAdminIdentity(identity) ||
+    (normalized === 'admin' &&
+      !/\b(?:plant\s*manager|managing\s*director)\b/i.test(pos) &&
+      !String(identity?.employeeCode || identity?.empNo || '').trim())
   ) {
     return 'admin';
+  }
+
+  if (/\b(?:plant\s*manager|managing\s*director)\b/i.test(pos)) {
+    return 'manager';
   }
 
   if (/assist(?:ant)?\s*\.?\s*manager|asst\.?\s*manager/i.test(pos)) {
@@ -144,8 +177,11 @@ export function resolveRoleFromPosition(
     identityUid === 'EMP:SAT0009' ||
     identityUid === 'EMP:SAT0406' ||
     identityEmail === 'duangrat.t@suminoaapico.com' ||
+    identityEmail === 'jariya.p@suminoaapico.com' ||
     (isHrDepartment(department) &&
-      !/\bdriver\b|\boperator\b|\btechnician\b/i.test(pos) &&
+      !/\bdriver\b|\boperator\b|\btechnician\b|\binterpreter\b|\bsafety\b/i.test(
+        pos
+      ) &&
       (/\b(?:hr|general affairs|senior officer)\b/i.test(pos) ||
         normalized === 'hr'))
   ) {
@@ -203,13 +239,16 @@ export function isHrApproverUser(
     code === 'SAT0406' ||
     uid === 'EMP:SAT0009' ||
     uid === 'EMP:SAT0406' ||
-    email === 'duangrat.t@suminoaapico.com'
+    email === 'duangrat.t@suminoaapico.com' ||
+    email === 'jariya.p@suminoaapico.com'
   ) {
     return true;
   }
   if (
     isHrDepartment(user.department) &&
-    !/\bdriver\b|\boperator\b|\btechnician\b/i.test(String(user.position || '')) &&
+    !/\bdriver\b|\boperator\b|\btechnician\b|\binterpreter\b|\bsafety\b/i.test(
+      String(user.position || '')
+    ) &&
     user.role !== 'dept_head' &&
     user.role !== 'manager'
   ) {
@@ -250,43 +289,82 @@ export function getUserAccessLevel(user: {
   return 'employee';
 }
 
+export function isOwnRequest(
+  user?: {
+    uid: string;
+    employeeCode?: string | null;
+  } | null,
+  req?: {
+    requesterUid: string;
+    requesterEmployeeCode?: string | null;
+    formData?: Record<string, unknown> | null;
+  } | null
+): boolean {
+  if (!user || !req) return false;
+  if (req.requesterUid === user.uid) return true;
+
+  const userEmpCode = String(user.employeeCode || '').trim().toUpperCase();
+  if (!userEmpCode) return false;
+
+  const reqMetaEmpCode = String(req.requesterEmployeeCode || '')
+    .trim()
+    .toUpperCase();
+  const reqFormEmpCode = String(
+    (req.formData as Record<string, unknown> | undefined)?.employeeCode || ''
+  )
+    .trim()
+    .toUpperCase();
+
+  return reqMetaEmpCode === userEmpCode || reqFormEmpCode === userEmpCode;
+}
+
 export function canUserViewRequest(
   user: {
     uid: string;
     employeeCode?: string | null;
+    email?: string | null;
     role?: string | null;
     position?: string | null;
     department?: string | null;
   },
   req: {
     formType?: string | null;
+    status?: string | null;
     requesterUid: string;
+    requesterEmployeeCode?: string | null;
     requesterDepartment: string;
     formData?: Record<string, unknown> | null;
   }
 ): boolean {
-  if (req.requesterUid === user.uid) return true;
-
-  const userEmpCode = String(user.employeeCode || '').trim().toUpperCase();
-  const reqEmpCode = String(
-    (req.formData as Record<string, unknown> | undefined)?.employeeCode || ''
-  )
-    .trim()
-    .toUpperCase();
-  if (userEmpCode && reqEmpCode && userEmpCode === reqEmpCode) {
+  // Super Admin (SAT0417) sees all requests across the organization
+  if (isSuperAdminIdentity(user)) {
     return true;
   }
 
-  if (req.formType === 'F-GA-007' && isItOfficerUser(user)) {
+  // Every user always sees their own submitted requests
+  if (isOwnRequest(user, req)) {
     return true;
   }
 
-  const level = getUserAccessLevel(user);
-  if (level === 'admin' || level === 'hr') {
+  // Approvers can access a request ONLY while it is currently waiting at their exact approval stage
+  if (
+    req.status === 'pending_dept_head' &&
+    canSupervisorActAsDeptHead(user, req.requesterDepartment)
+  ) {
     return true;
   }
-  if (level === 'supervisor' || level === 'staff') {
-    return samePrimaryDepartment(user.department, req.requesterDepartment);
+
+  if (
+    req.status === 'pending_hr' &&
+    (isHrApproverUser(user) ||
+      (req.formType === 'F-GA-007' && isItOfficerUser(user)))
+  ) {
+    return true;
   }
+
+  if (req.status === 'pending_manager' && user.role === 'manager') {
+    return true;
+  }
+
   return false;
 }

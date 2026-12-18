@@ -1,3 +1,8 @@
+import {
+  resolveUserEnglishName,
+  splitEnglishNameParts,
+} from '../lib/name-utils';
+
 export type UserRole = 'employee' | 'dept_head' | 'hr' | 'manager' | 'admin';
 
 export type FormCode =
@@ -287,14 +292,19 @@ export function createInitialFormData(
   user: AppUser | null
 ): Record<string, any> {
   const now = new Date();
-  const today = now.toISOString().split('T')[0];
+  const localYear = String(now.getFullYear());
   const day = String(now.getDate()).padStart(2, '0');
   const month = String(now.getMonth() + 1).padStart(2, '0');
+  const today = `${localYear}-${month}-${day}`;
   const buddhistYear = String(now.getFullYear() + 543);
+
+  const englishName = resolveUserEnglishName(user);
+  const { firstName: enFirstName, lastName: enLastName } =
+    splitEnglishNameParts(englishName);
 
   const base = {
     requestDate: today,
-    fullName: user?.name || '',
+    fullName: englishName,
     employeeCode: user?.employeeCode || '',
     position: user?.position || '',
     department: user?.department || '',
@@ -343,9 +353,9 @@ export function createInitialFormData(
     case 'F-HR-029':
       return {
         ...base,
-        titlePrefix: 'นาย/นาง/นางสาว',
-        firstName: user?.name?.split(' ')[0] || '',
-        lastName: user?.name?.split(' ').slice(1).join(' ') || '',
+        titlePrefix: 'Mr./Miss/Mrs.',
+        firstName: enFirstName,
+        lastName: enLastName,
         startDay: '',
         startMonth: '',
         startYear: '',
@@ -384,7 +394,7 @@ export function createInitialFormData(
         forTime: '09.00 น.',
         toTime: '12.00 น.',
         passengerCount: '1',
-        passengers: user?.name || '',
+        passengers: englishName,
         adminCarReg: '',
         adminCarType: '',
         adminSign: '',
@@ -426,7 +436,7 @@ export function createInitialFormData(
       return {
         ...base,
         voucherType: 'advance', // 'advance' | 'petty_cash'
-        payTo: user?.name || '',
+        payTo: englishName,
         voucherNo: '',
         description: '',
         amountBht: '0',
