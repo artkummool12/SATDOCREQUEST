@@ -25,6 +25,7 @@ import { RequestDetailModal } from './components/RequestDetailModal';
 import { ProfileSettingsView } from './components/ProfileSettingsView';
 import { EmployeesView } from './components/EmployeesView';
 import { NotificationBell } from './components/NotificationBell';
+import { VisitorCounterFooter } from './components/VisitorCounterFooter';
 import {
   OutlookToastContainer,
   formatCurrentRequestHeadline,
@@ -715,6 +716,7 @@ const MainShell: React.FC = () => {
             <ProfileSettingsView />
           )}
         </main>
+        <VisitorCounterFooter lang={lang} />
       </div>
 
       {/* Native-like Mobile App Bottom Navigation Bar */}

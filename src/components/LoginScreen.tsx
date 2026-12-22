@@ -34,6 +34,7 @@ import {
 } from '../lib/line-oauth';
 import { LINE_OA_ADD_URL, LINE_OA_ID } from '../lib/line-flex';
 import { resolveRoleFromPosition } from '../lib/roles';
+import { VisitorCounterFooter } from './VisitorCounterFooter';
 
 interface LookupEmployee {
   empNo: string;
@@ -864,12 +865,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         </div>
       </main>
 
-      <footer className="border-t border-slate-200 bg-white py-4">
-        <div className="max-w-6xl mx-auto px-6 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
-          <span>SUMINO AAPICO (Thailand) Co.,Ltd. — ระบบคำร้องและอนุมัติเอกสาร</span>
-          <span>รองรับการใช้งานบนคอมพิวเตอร์และโทรศัพท์มือถือ</span>
-        </div>
-      </footer>
+      <VisitorCounterFooter lang={lang} />
     </div>
   );
 };
