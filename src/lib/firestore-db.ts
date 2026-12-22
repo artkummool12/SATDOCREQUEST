@@ -115,7 +115,6 @@ const FORM_TITLE_TH: Record<string, string> = {
   'F-HR-036': 'แบบฟอร์มการขอใช้รถบริษัทฯ',
   'F-HR-051': 'แบบฟอร์มการเบิกสวัสดิการ กรณีจดทะเบียนสมรส',
   'F-GA-007': 'ใบร้องขอดำเนินการเกี่ยวข้องกับสารสนเทศ (IT)',
-  'ADV-PCV': 'ใบเบิกเงินทดลอง / ใบสั่งจ่ายเงินสดย่อย',
 };
 
 const STATUS_TH_SHORT: Record<string, string> = {
@@ -1685,8 +1684,6 @@ export async function createDocumentRequest(
       ? `${String(payload.formData.firstName || '').trim()} ${String(
           payload.formData.lastName || ''
         ).trim()}`.trim() || String(payload.formData.fullName || '').trim()
-      : payload.formType === 'ADV-PCV'
-      ? String(payload.formData.payTo || payload.formData.fullName || '').trim()
       : String(payload.formData.fullName || '').trim();
   const preferredEnglishName =
     extractEnglishName(rawFormName) ||
@@ -1716,7 +1713,6 @@ export async function createDocumentRequest(
   const sanitizedFormData: Record<string, any> = sanitizeForFirestore({
     ...payload.formData,
     fullName: resolvedName,
-    ...(payload.formType === 'ADV-PCV' ? { payTo: resolvedName } : {}),
     employeeCode: resolvedEmpCode,
     email: resolvedRequesterEmail,
   });
@@ -2494,8 +2490,6 @@ export async function updateDocumentRequestAsAdmin(
       (current.formType === 'F-HR-029'
         ? `${payload.formData?.firstName || ''} ${payload.formData?.lastName || ''}`.trim() ||
           payload.formData?.fullName
-        : current.formType === 'ADV-PCV'
-        ? payload.formData?.payTo || payload.formData?.fullName
         : payload.formData?.fullName) ??
       current.requesterName
   ).trim();
@@ -2513,7 +2507,6 @@ export async function updateDocumentRequestAsAdmin(
   const sanitizedFormData = sanitizeForFirestore({
     ...payload.formData,
     fullName: nextName,
-    ...(current.formType === 'ADV-PCV' ? { payTo: nextName } : {}),
     ...(nextEmpCode ? { employeeCode: nextEmpCode } : {}),
     department: nextDept,
     email: nextEmail,

@@ -128,38 +128,7 @@ export function extractFormSummaryLines(
   const fd = formData || {};
   const lines: Array<{ th: string; en: string }> = [];
 
-  if (formType === 'ADV-PCV') {
-    const isPetty = fd.voucherType === 'petty_cash';
-    lines.push({
-      th: `ประเภทใบเบิก: ${isPetty ? 'ใบสั่งจ่ายเงินสดย่อย' : 'ใบเบิกเงินทดลอง'}`,
-      en: `Voucher Type: ${isPetty ? 'Petty Cash Voucher' : 'Advance Form'}`,
-    });
-    if (fd.payTo) {
-      lines.push({
-        th: `สั่งจ่ายให้แก่: ${fd.payTo}`,
-        en: `Pay To: ${fd.payTo}`,
-      });
-    }
-    if (fd.description) {
-      lines.push({
-        th: `รายละเอียดการขอเบิก: ${fd.description}`,
-        en: `Description: ${fd.description}`,
-      });
-    }
-    if (fd.amountBht) {
-      const amt = Number(fd.amountBht || 0);
-      const formatted = Number.isFinite(amt)
-        ? amt.toLocaleString('en-US', {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2,
-          })
-        : String(fd.amountBht);
-      lines.push({
-        th: `จำนวนเงินรวม: ${formatted} บาท`,
-        en: `Total Amount: ${formatted} THB`,
-      });
-    }
-  } else if (formType === 'F-HR-032') {
+  if (formType === 'F-HR-032') {
     if (fd.contactPlace) {
       lines.push({
         th: `สถานที่ติดต่อ: ${fd.contactPlace}`,
@@ -445,7 +414,7 @@ export function buildFormalEmailOutput(
   const formTitleTh = formMeta?.titleTh || params.formType;
   const formTitleEn = formMeta?.titleEn || params.formType;
   const portalUrl = 'https://sat-docummentrequest.netlify.app/';
-  const isReimbursement = ['ADV-PCV', 'F-HR-032', 'F-HR-051'].includes(
+  const isReimbursement = ['F-HR-032', 'F-HR-051'].includes(
     params.formType
   );
   const isFinalOrRejected =

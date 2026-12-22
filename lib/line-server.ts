@@ -998,7 +998,6 @@ const DOC_THEME_SERVER: Record<
   'F-HR-036': { headerBg: '#0F766E', accent: '#0D9488', softBg: '#CCFBF1', subtextColor: '#99F6E4', tagLabel: 'GA · ขอใช้รถบริษัท' },
   'F-HR-051': { headerBg: '#A21CAF', accent: '#C026D3', softBg: '#FAE8FF', subtextColor: '#F5D0FE', tagLabel: 'HR · สวัสดิการสมรส' },
   'F-GA-007': { headerBg: '#6D28D9', accent: '#7C3AED', softBg: '#EDE9FE', subtextColor: '#DDD6FE', tagLabel: 'IT/GA · สารสนเทศ' },
-  'ADV-PCV': { headerBg: '#047857', accent: '#059669', softBg: '#D1FAE5', subtextColor: '#A7F3D0', tagLabel: 'ACC · การเงิน/บัญชี' },
 };
 
 function buildQuickFlexBubble(params: {

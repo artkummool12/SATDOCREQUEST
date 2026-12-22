@@ -74,6 +74,7 @@ const MainShell: React.FC = () => {
   } = useAuth();
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  const [lang, setLang] = useState<'th' | 'jp' | 'en'>('th');
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     const reqId = new URLSearchParams(window.location.search).get('requestId');
@@ -315,9 +316,62 @@ const MainShell: React.FC = () => {
         onLoginGoogle={loginWithGoogle}
         onLoginMicrosoft={loginWithMicrosoft}
         error={authError}
+        lang={lang}
+        setLang={setLang}
       />
     );
   }
+
+  const t = {
+    th: {
+      dashboard: 'หน้าหลักคำร้องเอกสาร',
+      newRequest: 'ยื่นคำร้องเอกสารใหม่',
+      approvals: 'รออนุมัติ / ยืนยันรับ',
+      employees: 'ฐานข้อมูลพนักงาน',
+      profile: 'ข้อมูลส่วนตัวและสิทธิ์',
+      systemTitle: 'ระบบเอกสารองค์กร',
+      portalHeader: 'ระบบจัดการคำร้องและอนุมัติเอกสาร',
+      newReqBtn: 'ยื่นคำร้องใหม่',
+      logout: 'ออกจากระบบ',
+      requestDetail: 'รายละเอียดและพิจารณาเอกสาร',
+      home: 'หน้าหลัก',
+      pending: 'รออนุมัติ',
+      newReqShort: 'ยื่นคำร้อง',
+      profileTab: 'โปรไฟล์',
+    },
+    jp: {
+      dashboard: '申請ダッシュボード',
+      newRequest: '新規書類申請',
+      approvals: '承認待ち / 受領確認',
+      employees: '従業員データベース',
+      profile: '個人設定・権限',
+      systemTitle: '社内電子申請システム',
+      portalHeader: '電子申請・承認システム',
+      newReqBtn: '新規申請',
+      logout: 'ログアウト',
+      requestDetail: '申請詳細・承認',
+      home: 'ホーム',
+      pending: '承認待ち',
+      newReqShort: '申請する',
+      profileTab: 'プロフィール',
+    },
+    en: {
+      dashboard: 'Document Dashboard',
+      newRequest: 'New Request',
+      approvals: 'Pending Approvals / Receipt',
+      employees: 'Employee Database',
+      profile: 'Profile & Settings',
+      systemTitle: 'Corporate DocFlow',
+      portalHeader: 'Document Workflow & Approval System',
+      newReqBtn: 'New Request',
+      logout: 'Logout',
+      requestDetail: 'Request Detail & Approval',
+      home: 'Home',
+      pending: 'Pending',
+      newReqShort: 'New Req',
+      profileTab: 'Profile',
+    },
+  }[lang];
 
   const navItems: Array<{
     id: ActiveTab;
@@ -325,18 +379,18 @@ const MainShell: React.FC = () => {
     icon: React.ComponentType<{ className?: string }>;
     badgeCount?: number;
   }> = [
-    { id: 'dashboard', label: 'หน้าหลักคำร้องเอกสาร', icon: LayoutDashboard },
-    { id: 'new_request', label: 'ยื่นคำร้องเอกสารใหม่', icon: FilePlus2 },
+    { id: 'dashboard', label: t.dashboard, icon: LayoutDashboard },
+    { id: 'new_request', label: t.newRequest, icon: FilePlus2 },
     {
       id: 'approvals',
-      label: 'รออนุมัติ / ยืนยันรับ',
+      label: t.approvals,
       icon: ClipboardCheck,
       badgeCount: pendingActionCount,
     },
     ...(canSeeEmployeesMenu
-      ? [{ id: 'employees' as const, label: 'ฐานข้อมูลพนักงาน', icon: Users }]
+      ? [{ id: 'employees' as const, label: t.employees, icon: Users }]
       : []),
-    { id: 'profile', label: 'ข้อมูลส่วนตัวและสิทธิ์', icon: UserCog },
+    { id: 'profile', label: t.profile, icon: UserCog },
   ];
 
   const handleNavigate = (tab: ActiveTab) => {
@@ -348,8 +402,8 @@ const MainShell: React.FC = () => {
   };
 
   const pageTitle = selectedRequestId
-    ? 'รายละเอียดและพิจารณาเอกสาร'
-    : navItems.find((n) => n.id === activeTab)?.label || 'หน้าหลัก';
+    ? t.requestDetail
+    : navItems.find((n) => n.id === activeTab)?.label || t.home;
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
@@ -368,8 +422,37 @@ const MainShell: React.FC = () => {
               SUMINO AAPICO
             </div>
             <div className="text-[11px] text-slate-400 truncate">
-              ระบบเอกสารองค์กร
+              {t.systemTitle}
             </div>
+          </div>
+        </div>
+
+        {/* Language Switcher Bar */}
+        <div className="px-3 py-2.5 border-b border-slate-800 flex items-center justify-between gap-1 bg-slate-950/50">
+          <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+            Language:
+          </span>
+          <div className="flex items-center gap-1">
+            {(
+              [
+                { id: 'th', label: 'ไทย' },
+                { id: 'jp', label: '日本語' },
+                { id: 'en', label: 'EN' },
+              ] as const
+            ).map((lOpt) => (
+              <button
+                key={lOpt.id}
+                type="button"
+                onClick={() => setLang(lOpt.id)}
+                className={`px-2 py-0.5 text-[11px] font-bold rounded transition-colors ${
+                  lang === lOpt.id
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                {lOpt.label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -421,7 +504,7 @@ const MainShell: React.FC = () => {
             className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-300 border border-slate-700 rounded-lg hover:bg-slate-800 hover:text-white transition-colors"
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>ออกจากระบบ</span>
+            <span>{t.logout}</span>
           </button>
         </div>
       </aside>
@@ -444,7 +527,7 @@ const MainShell: React.FC = () => {
                   />
                 </div>
                 <span className="text-sm font-bold text-white truncate">
-                  ระบบเอกสารองค์กร
+                  {t.systemTitle}
                 </span>
               </div>
               <button
@@ -454,6 +537,35 @@ const MainShell: React.FC = () => {
               >
                 <X className="w-5 h-5" />
               </button>
+            </div>
+
+            {/* Mobile Language Switcher */}
+            <div className="px-3 py-2.5 border-b border-slate-800 flex items-center justify-between gap-1 bg-slate-950/50">
+              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+                Language:
+              </span>
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: 'th', label: 'ไทย' },
+                    { id: 'jp', label: '日本語' },
+                    { id: 'en', label: 'EN' },
+                  ] as const
+                ).map((lOpt) => (
+                  <button
+                    key={lOpt.id}
+                    type="button"
+                    onClick={() => setLang(lOpt.id)}
+                    className={`px-2 py-0.5 text-[11px] font-bold rounded transition-colors ${
+                      lang === lOpt.id
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {lOpt.label}
+                  </button>
+                ))}
+              </div>
             </div>
             <nav className="flex-1 px-3 py-4 space-y-1">
               {navItems.map((item) => {
@@ -494,7 +606,7 @@ const MainShell: React.FC = () => {
                 className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-300 border border-slate-700 rounded-lg hover:bg-slate-800"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span>ออกจากระบบ</span>
+                <span>{t.logout}</span>
               </button>
             </div>
           </aside>
@@ -621,7 +733,7 @@ const MainShell: React.FC = () => {
             }`}
           >
             <LayoutDashboard className="w-5 h-5" />
-            <span className="text-[11px] leading-tight">หน้าหลัก</span>
+            <span className="text-[11px] leading-tight">{t.home}</span>
           </button>
 
           <button
@@ -641,7 +753,7 @@ const MainShell: React.FC = () => {
                 </span>
               )}
             </div>
-            <span className="text-[11px] leading-tight">รออนุมัติ</span>
+            <span className="text-[11px] leading-tight">{t.pending}</span>
           </button>
 
           <button
@@ -665,7 +777,7 @@ const MainShell: React.FC = () => {
                   : 'text-slate-700 font-semibold'
               }`}
             >
-              ยื่นคำร้อง
+              {t.newReqShort}
             </span>
           </button>
 
@@ -679,7 +791,7 @@ const MainShell: React.FC = () => {
             }`}
           >
             <UserCog className="w-5 h-5" />
-            <span className="text-[11px] leading-tight">โปรไฟล์</span>
+            <span className="text-[11px] leading-tight">{t.profileTab}</span>
           </button>
         </div>
       </nav>

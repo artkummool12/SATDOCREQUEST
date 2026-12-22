@@ -113,15 +113,6 @@ const PREVIEW_FORM_CLASSES: Record<
     btnBg: 'bg-violet-700 hover:bg-violet-600',
     dot: 'bg-violet-600',
   },
-  'ADV-PCV': {
-    headerBg: 'bg-emerald-700',
-    subtext: 'text-emerald-100',
-    codeText: 'text-emerald-700',
-    accentText: 'text-emerald-700',
-    softBox: 'bg-emerald-50 text-emerald-800',
-    btnBg: 'bg-emerald-700 hover:bg-emerald-600',
-    dot: 'bg-emerald-600',
-  },
 };
 
 const PREVIEW_STATUS_OPTIONS: Array<{

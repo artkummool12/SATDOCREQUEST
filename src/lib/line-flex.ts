@@ -132,13 +132,6 @@ export const DOC_THEME_MAP: Record<FormCode, DocColorTheme> = {
     subtextColor: '#DDD6FE',
     tagLabel: 'IT/GA · สารสนเทศ',
   },
-  'ADV-PCV': {
-    headerBg: '#047857',
-    accent: '#059669',
-    softBg: '#D1FAE5',
-    subtextColor: '#A7F3D0',
-    tagLabel: 'ACC · การเงิน/บัญชี',
-  },
 };
 
 const DEFAULT_DOC_THEME: DocColorTheme = {

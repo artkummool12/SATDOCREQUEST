@@ -12,8 +12,7 @@ export type FormCode =
   | 'F-HR-032'
   | 'F-HR-036'
   | 'F-HR-051'
-  | 'F-GA-007'
-  | 'ADV-PCV';
+  | 'F-GA-007';
 
 export type DeliveryMethod = 'hardcopy' | 'pdf' | 'letter';
 
@@ -224,13 +223,6 @@ export const FORM_CATALOG: FormCatalogItem[] = [
     categoryTh: 'ฝ่ายสารสนเทศ (IT/GA)',
     descriptionTh: 'แจ้งซ่อม ขอเบิก/ซื้ออุปกรณ์ IT โอนย้ายข้อมูล ยืม/นำอุปกรณ์เข้าออก หรือขอใช้ E-Mail',
   },
-  {
-    code: 'ADV-PCV',
-    titleTh: 'ใบเบิกเงินทดลอง / ใบสั่งจ่ายเงินสดย่อย',
-    titleEn: 'Advance Form / Petty Cash Voucher',
-    categoryTh: 'ฝ่ายบัญชีและการเงิน',
-    descriptionTh: 'แบบฟอร์มใบเบิกเงินทดลอง (Advance Form) และใบสั่งจ่ายเงินสดย่อย (Petty Cash Voucher)',
-  },
 ];
 
 export const FORM_MAP: Record<FormCode, FormCatalogItem> = Object.fromEntries(
@@ -431,25 +423,6 @@ export function createInitialFormData(
           { item: '', detail: '', duration: '' },
         ],
         comment: '',
-      };
-    case 'ADV-PCV':
-      return {
-        ...base,
-        voucherType: 'advance', // 'advance' | 'petty_cash'
-        payTo: englishName,
-        voucherNo: '',
-        description: '',
-        amountBht: '0',
-        advanceItems: [
-          { description: '', amount: '0' },
-          { description: '', amount: '0' },
-          { description: '', amount: '0' },
-        ],
-        pettyItems: [
-          { account: '', accountCode: '', dr: '0', cr: '0' },
-          { account: '', accountCode: '', dr: '0', cr: '0' },
-          { account: '', accountCode: '', dr: '0', cr: '0' },
-        ],
       };
   }
 }

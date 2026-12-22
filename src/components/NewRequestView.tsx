@@ -184,8 +184,6 @@ export const NewRequestView: React.FC<NewRequestViewProps> = ({
         ? `${String(formData.firstName || '').trim()} ${String(
             formData.lastName || ''
           ).trim()}`.trim() || String(formData.fullName || '').trim()
-        : selectedForm === 'ADV-PCV'
-        ? String(formData.payTo || formData.fullName || '').trim()
         : String(formData.fullName || '').trim();
 
     if (!rawSubmittedFullName) {
@@ -230,9 +228,6 @@ export const NewRequestView: React.FC<NewRequestViewProps> = ({
         formData: {
           ...formData,
           fullName: rawSubmittedFullName,
-          ...(selectedForm === 'ADV-PCV'
-            ? { payTo: rawSubmittedFullName }
-            : {}),
           notifyRecipientIds: selectedRecipientIds,
           notifyRecipientEmails: resolvedRecipients.map((r) => r.email),
           notifyRecipients: resolvedRecipients.map((r) => ({

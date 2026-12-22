@@ -46,8 +46,7 @@ service cloud.firestore {
         'F-HR-032',
         'F-HR-036',
         'F-HR-051',
-        'F-GA-007',
-        'ADV-PCV'
+        'F-GA-007'
       ];
     }
 

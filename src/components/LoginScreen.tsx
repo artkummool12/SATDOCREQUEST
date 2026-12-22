@@ -58,6 +58,8 @@ interface LoginScreenProps {
   onLoginGoogle: () => Promise<void>;
   onLoginMicrosoft: () => Promise<void>;
   error: string | null;
+  lang: 'th' | 'jp' | 'en';
+  setLang: (lang: 'th' | 'jp' | 'en') => void;
 }
 
 function toLookupEmployee(emp: {
@@ -93,6 +95,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onLoginGoogle,
   onLoginMicrosoft,
   error,
+  lang,
+  setLang,
 }) => {
   const [loginInput, setLoginInput] = useState('');
   const [lookupMatches, setLookupMatches] = useState<LookupEmployee[]>([]);
@@ -297,6 +301,61 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     null;
   const isEmailInput = loginInput.trim().includes('@');
 
+  const loginT = {
+    th: {
+      companyName: 'บริษัท ซูมิโน อาปิโก (ไทยแลนด์) จำกัด',
+      systemSub: 'ระบบจัดการคำร้องและอนุมัติเอกสารองค์กร',
+      headerHint: 'เข้าสู่ระบบได้ด้วยอีเมลองค์กร หรือรหัสพนักงาน',
+      badgeTop: 'ระบบเอกสารอิเล็กทรอนิกส์และลายเซ็นดิจิทัล',
+      heroTitle: 'ยื่นคำร้องและอนุมัติเอกสารองค์กร ครบวงจรในระบบเดียว',
+      heroDesc: 'รองรับแบบฟอร์มมาตรฐานองค์กร 8 ประเภท พร้อมการดึงข้อมูลพนักงาน อีเมลองค์กร และตำแหน่งงานอัตโนมัติ และการแจ้งเตือนทุกขั้นตอน',
+      card1Title: '8 แบบฟอร์มมาตรฐาน',
+      card1Desc: 'โครงสร้างเอกสารเหมือนแบบฟอร์มกระดาษจริง พร้อมพิมพ์ PDF',
+      card2Title: 'ลายเซ็นดิจิทัล',
+      card2Desc: 'เซ็นชื่อผ่านหน้าจอหรืออัปโหลดลายเซ็นในทุกขั้นตอนอนุมัติ',
+      card3Title: 'แจ้งเตือนอีเมล 2 ภาษา & LINE',
+      card3Desc: 'ติ๊กเลือกผู้เกี่ยวข้องเพื่อส่งเมลไทย/อังกฤษพร้อมลิงก์เข้าระบบ',
+      formListTitle: 'รายการแบบฟอร์มเอกสารที่รองรับ',
+      formListCount: '8 แบบฟอร์ม',
+      loginBoxTitle: 'เข้าสู่ระบบด้วยอีเมลองค์กร หรือ รหัสพนักงาน',
+      loginBoxDesc: 'กรอกอีเมลองค์กรของท่าน (เช่น duangrat.t@suminoaapico.com) หรือรหัสพนักงาน ระบบจะอ้างอิงชื่อ แผนก ตำแหน่ง อีเมล และสิทธิ์ให้อัตโนมัติ',
+      inputLabel: 'อีเมลองค์กร หรือ รหัสพนักงาน (Corporate Email / Employee Code)',
+      inputPlaceholder: 'เช่น name.l@suminoaapico.com หรือ SAT0001',
+      checkingInfo: 'กำลังตรวจสอบข้อมูลอีเมล / รหัสพนักงาน...',
+      foundEmployees: 'พบพนักงานที่ใช้อีเมลนี้',
+      foundSystem: 'พบข้อมูลพนักงานในระบบ',
+      position: 'ตำแหน่ง',
+      department: 'แผนก',
+      signInBtn: 'เข้าสู่ระบบ',
+    },
+    jp: {
+      companyName: 'スミノ・アピコ（タイランド）株式会社',
+      systemSub: '企業文書申請・承認管理システム',
+      headerHint: '企業メールまたは社員番号でログイン',
+      badgeTop: '電子文書管理・デジタル署名システム',
+      heroTitle: '企業文書の申請・承認をワンストップで実現',
+      heroDesc: '8種類の標準企業フォームに対応し、社員情報やメールアドレスの自動取得、各ステップでの通知をサポートします。',
+      card1Title: '8種類の標準フォーム',
+      card1Desc: '紙の帳票に準拠した文書構造で、PDF出力にも対応',
+      card2Title: 'デジタル署名',
+      card2Desc: '画面上の署名またはアップロード署名により各ステップで承認',
+      card3Title: '二言語メール通知 & LINE',
+      card3Desc: '関係者を選択して日/英メールおよびシステムリンクを送信',
+      formListTitle: '対応文書フォーム一覧',
+      formListCount: '8 フォーム',
+      loginBoxTitle: '企業メール または 社員番号でログイン',
+      loginBoxDesc: '社用メールアドレス（例: duangrat.t@suminoaapico.com）または社員番号を入力すると、氏名・部署・役職・権限が自動設定されます。',
+      inputLabel: '企業メール または 社員番号 (Corporate Email / Employee Code)',
+      inputPlaceholder: '例: name.l@suminoaapico.com または SAT0001',
+      checkingInfo: 'メール / 社員番号を確認中...',
+      foundEmployees: 'このメールアドレスの社員が見つかりました',
+      foundSystem: 'システム内の従業員データが見つかりました',
+      position: '役職',
+      department: '部署',
+      signInBtn: 'ログイン',
+    },
+  }[lang === 'jp' ? 'jp' : 'th'];
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-between">
       <header className="border-b border-slate-200 bg-white">
@@ -309,16 +368,44 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             />
             <div>
               <div className="text-sm sm:text-base font-bold tracking-tight text-slate-900 leading-tight">
-                บริษัท ซูมิโน อาปิโก (ไทยแลนด์) จำกัด
+                {loginT.companyName}
               </div>
               <div className="text-[11px] text-slate-500">
-                ระบบจัดการคำร้องและอนุมัติเอกสารองค์กร
+                {loginT.systemSub}
               </div>
             </div>
           </div>
-          <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap shrink-0">
-            <Mail className="w-4 h-4 text-blue-900" />
-            <span>เข้าสู่ระบบได้ด้วยอีเมลองค์กร หรือรหัสพนักงาน</span>
+          <div className="flex items-center gap-3">
+            {/* 2-Language Flag Toggle Button (Thai / Japanese) */}
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setLang('th')}
+                className={`px-2.5 py-1 text-xs font-bold rounded flex items-center gap-1.5 transition-colors ${
+                  lang === 'th' ? 'bg-blue-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-200'
+                }`}
+                title="ภาษาไทย"
+              >
+                <span className="text-base leading-none">🇹🇭</span>
+                <span>ไทย</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLang('jp')}
+                className={`px-2.5 py-1 text-xs font-bold rounded flex items-center gap-1.5 transition-colors ${
+                  lang === 'jp' ? 'bg-blue-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-200'
+                }`}
+                title="日本語"
+              >
+                <span className="text-base leading-none">🇯🇵</span>
+                <span>日本語</span>
+              </button>
+            </div>
+
+            <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap shrink-0">
+              <Mail className="w-4 h-4 text-blue-900" />
+              <span>{loginT.headerHint}</span>
+            </div>
           </div>
         </div>
       </header>
@@ -327,41 +414,41 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-10 w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
           <div className="order-2 lg:order-1 lg:col-span-6 space-y-6 pt-2">
             <div className="text-xs font-semibold text-blue-900 tracking-wide">
-              ระบบเอกสารอิเล็กทรอนิกส์และลายเซ็นดิจิทัล
+              {loginT.badgeTop}
             </div>
             <h1 className="text-3xl sm:text-4xl font-bold text-slate-900 leading-tight text-balance">
-              ยื่นคำร้องและอนุมัติเอกสารองค์กร ครบวงจรในระบบเดียว
+              {loginT.heroTitle}
             </h1>
             <p className="text-base text-slate-600 leading-relaxed max-w-2xl">
-              รองรับแบบฟอร์มมาตรฐานองค์กร 8 ประเภท พร้อมการดึงข้อมูลพนักงาน อีเมลองค์กร และตำแหน่งงานอัตโนมัติ และการแจ้งเตือนทุกขั้นตอน
+              {loginT.heroDesc}
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
               <div className="border border-slate-200 bg-white rounded-lg p-4 space-y-1.5">
                 <FileText className="w-5 h-5 text-blue-900" />
                 <div className="text-sm font-semibold text-slate-900">
-                  8 แบบฟอร์มมาตรฐาน
+                  {loginT.card1Title}
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  โครงสร้างเอกสารเหมือนแบบฟอร์มกระดาษจริง พร้อมพิมพ์ PDF
+                  {loginT.card1Desc}
                 </p>
               </div>
               <div className="border border-slate-200 bg-white rounded-lg p-4 space-y-1.5">
                 <PenTool className="w-5 h-5 text-blue-900" />
                 <div className="text-sm font-semibold text-slate-900">
-                  ลายเซ็นดิจิทัล
+                  {loginT.card2Title}
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  เซ็นชื่อผ่านหน้าจอหรืออัปโหลดลายเซ็นในทุกขั้นตอนอนุมัติ
+                  {loginT.card2Desc}
                 </p>
               </div>
               <div className="border border-slate-200 bg-white rounded-lg p-4 space-y-1.5">
                 <ShieldCheck className="w-5 h-5 text-blue-900" />
                 <div className="text-sm font-semibold text-slate-900">
-                  แจ้งเตือนอีเมล 2 ภาษา &amp; LINE
+                  {loginT.card3Title}
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  ติ๊กเลือกผู้เกี่ยวข้องเพื่อส่งเมลไทย/อังกฤษพร้อมลิงก์เข้าระบบ
+                  {loginT.card3Desc}
                 </p>
               </div>
             </div>
@@ -369,10 +456,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <div className="border border-slate-200 bg-white rounded-lg p-5 space-y-3">
               <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
                 <h2 className="text-sm font-bold text-slate-900">
-                  รายการแบบฟอร์มเอกสารที่รองรับ
+                  {loginT.formListTitle}
                 </h2>
                 <span className="text-xs text-slate-500 tabular-nums">
-                  8 แบบฟอร์ม
+                  {loginT.formListCount}
                 </span>
               </div>
               <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2">
@@ -386,7 +473,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       <span className="font-mono font-semibold text-slate-900">
                         {item.code}
                       </span>{' '}
-                      · {item.titleTh}
+                      · {lang === 'jp' ? item.titleEn : item.titleTh}
                     </span>
                   </li>
                 ))}
@@ -399,17 +486,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <div className="border border-slate-200 bg-white rounded-lg p-5 sm:p-8 space-y-5 max-w-lg mx-auto shadow-xs">
               <div>
                 <h2 className="text-lg font-bold text-slate-900">
-                  เข้าสู่ระบบด้วยอีเมลองค์กร หรือ รหัสพนักงาน
+                  {loginT.loginBoxTitle}
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
-                  กรอกอีเมลองค์กรของท่าน (เช่น duangrat.t@suminoaapico.com) หรือรหัสพนักงาน ระบบจะอ้างอิงชื่อ แผนก ตำแหน่ง อีเมล และสิทธิ์ให้อัตโนมัติ
+                  {loginT.loginBoxDesc}
                 </p>
               </div>
 
               <form onSubmit={handlePrimarySubmit} className="space-y-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    อีเมลองค์กร หรือ รหัสพนักงาน (Corporate Email / Employee Code)
+                    {loginT.inputLabel}
                   </label>
                   <div className="relative">
                     {isEmailInput ? (
@@ -423,7 +510,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       autoFocus
                       value={loginInput}
                       onChange={(e) => setLoginInput(e.target.value)}
-                      placeholder="เช่น name.l@suminoaapico.com หรือ SAT0001"
+                      placeholder={loginT.inputPlaceholder}
                       className="w-full border border-slate-300 rounded-lg pl-9 pr-3 py-2.5 text-sm font-medium text-slate-900 focus:outline-none focus:border-blue-800"
                     />
                   </div>
@@ -431,7 +518,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
                 {lookingUp && (
                   <div className="border border-slate-200 bg-slate-50 rounded-lg p-3 text-xs text-slate-500">
-                    กำลังตรวจสอบข้อมูลอีเมล / รหัสพนักงาน...
+                    {loginT.checkingInfo}
                   </div>
                 )}
 
@@ -442,8 +529,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                         <UserCheck className="w-4 h-4 text-emerald-700 shrink-0" />
                         <span>
                           {lookupMatches.length > 1
-                            ? `พบพนักงานที่ใช้อีเมลนี้ ${lookupMatches.length} ท่าน (กรุณาเลือกชื่อของท่าน)`
-                            : 'พบข้อมูลพนักงานในระบบ'}
+                            ? `${loginT.foundEmployees} ${lookupMatches.length} ท่าน`
+                            : loginT.foundSystem}
                         </span>
                       </span>
                       <span className="font-mono text-xs font-bold text-emerald-800">
@@ -486,12 +573,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs text-slate-700">
                       <div className="flex items-center gap-1.5">
                         <Briefcase className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span>ตำแหน่ง: {activeLookup.position || '-'}</span>
+                        <span>{loginT.position}: {activeLookup.position || '-'}</span>
                       </div>
                       <div className="flex items-center gap-1.5">
                         <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         <span>
-                          แผนก:{' '}
+                          {loginT.department}:{' '}
                           {activeLookup.division
                             ? `${activeLookup.department} (${activeLookup.division})`
                             : activeLookup.department || '-'}
